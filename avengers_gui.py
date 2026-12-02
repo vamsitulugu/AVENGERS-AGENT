@@ -1,0 +1,479 @@
+"""
+AVENGERS Desktop Window (Phase 7)  -  run:  python avengers_gui.py
+
+A window on top of avengers_core.py (same brain, same safety rules):
+  * five agent cards that light up live while an agent thinks or uses a tool
+  * chat box with colour-coded output, plan progress bar
+  * permission questions (write file, run PowerShell, organise...) appear as Yes/No dialogs
+  * mic button: push-to-talk, shows the text so you can check it before it runs
+  * side panels for your open tasks and long-term memories
+  * click an agent card to force that specialist, click again for automatic routing
+Free and local: tkinter ships with Python, nothing extra to install.
+"""
+import os
+import queue
+import re
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import messagebox
+
+import requests
+
+import avengers_core as core
+
+core.USE_COLOR = False  # the window does its own colours
+
+BG, PANEL, CARD, FG, MUTED, LINE = "#0d1117", "#161b22", "#1c2330", "#e6edf3", "#8b949e", "#30363d"
+AGENT_COLORS = {"IRON_MAN": "#f85149", "CAPTAIN": "#58a6ff", "SPIDER_MAN": "#ff7bd5",
+                "HULK": "#3fb950", "BLACK_WIDOW": "#e3b341", "CHAT": "#c9d1d9"}
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class QueueWriter:
+    """Replaces print() output so the agent's text shows in the window."""
+
+    def __init__(self, q):
+        self.q = q
+
+    def write(self, s):
+        if s:
+            self.q.put(("out", ANSI.sub("", s)))
+        return len(s)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.q = queue.Queue()
+        self.jobs = queue.Queue()
+        self.chat_log = []
+        self.forced = None
+        self.busy = False
+        self.history, self.hist_pos = [], 0
+        self.cards = {}
+        root.title(f"AVENGERS v{core.VERSION}")
+        root.geometry("1180x720")
+        root.minsize(900, 560)
+        root.configure(bg=BG)
+        self._build()
+        sys.stdout = QueueWriter(self.q)
+        sys.stderr = QueueWriter(self.q)
+        core.EVENT_HOOK = lambda kind, info: self.q.put(("event", kind, info))
+        core.CONFIRM_HOOK = self._confirm_from_worker
+        threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._ollama_watch, daemon=True).start()
+        self.root.after(50, self._poll)
+        print(f"AVENGERS Core v{core.VERSION}  |  model: {core.MODEL}  |  type /help for commands")
+        print("Ask in plain words, or use the mic button. Click an agent card to force that agent.")
+        self._submit_job(("panels",))
+
+    # ------------------------------------------------------------ layout
+    def _build(self):
+        left = tk.Frame(self.root, bg=PANEL, width=230)
+        left.pack(side="left", fill="y")
+        left.pack_propagate(False)
+        tk.Label(left, text="AVENGERS", bg=PANEL, fg=FG, font=("Segoe UI", 16, "bold")).pack(pady=(14, 0))
+        tk.Label(left, text=f"Core v{core.VERSION}", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(pady=(0, 10))
+        for label in ("IRON_MAN", "CAPTAIN", "SPIDER_MAN", "HULK", "BLACK_WIDOW", "CHAT"):
+            self._card(left, label)
+        self.ollama_lbl = tk.Label(left, text="Ollama: checking...", bg=PANEL, fg=MUTED, font=("Segoe UI", 9))
+        self.ollama_lbl.pack(side="bottom", pady=8)
+        self.voice_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(left, text="Speak replies", variable=self.voice_var, command=self._toggle_voice,
+                       bg=PANEL, fg=FG, selectcolor=CARD, activebackground=PANEL, activeforeground=FG
+                       ).pack(side="bottom", anchor="w", padx=14)
+        self.autorun_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(left, text="Run mic text without checking", variable=self.autorun_var,
+                       bg=PANEL, fg=MUTED, selectcolor=CARD, activebackground=PANEL, activeforeground=FG,
+                       font=("Segoe UI", 8)).pack(side="bottom", anchor="w", padx=14)
+
+        right = tk.Frame(self.root, bg=PANEL, width=270)
+        right.pack(side="right", fill="y")
+        right.pack_propagate(False)
+        self.tasks_box = self._side_box(right, "Open tasks")
+        self.mem_box = self._side_box(right, "Memory")
+
+        mid = tk.Frame(self.root, bg=BG)
+        mid.pack(side="left", fill="both", expand=True)
+        self.plan_lbl = tk.Label(mid, text="", bg=BG, fg="#e3b341", anchor="w", font=("Segoe UI", 10, "bold"))
+        self.plan_lbl.pack(fill="x", padx=12, pady=(8, 0))
+        wrap = tk.Frame(mid, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=10, pady=6)
+        self.text = tk.Text(wrap, bg=BG, fg=FG, insertbackground=FG, font=("Consolas", 10), wrap="word",
+                            relief="flat", state="disabled", padx=8, pady=6)
+        sb = tk.Scrollbar(wrap, command=self.text.yview)
+        self.text.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.text.pack(side="left", fill="both", expand=True)
+        for name, color in (("ok", "#3fb950"), ("bad", "#f85149"), ("plan", "#e3b341"), ("you", "#ffffff"),
+                            ("perm", "#ff9f43"), ("dim", MUTED), ("reply", "#79c0ff")):
+            self.text.tag_configure(name, foreground=color)
+        self.text.tag_configure("you", font=("Consolas", 10, "bold"))
+        for label, color in AGENT_COLORS.items():
+            self.text.tag_configure(label, foreground=color)
+
+        bar = tk.Frame(mid, bg=BG)
+        bar.pack(fill="x", padx=10, pady=(0, 10))
+        self.mic_btn = tk.Button(bar, text="\U0001F3A4 Mic", command=self._mic, bg=CARD, fg=FG, relief="flat",
+                                 activebackground=LINE, activeforeground=FG, padx=10, font=("Segoe UI", 10))
+        self.mic_btn.pack(side="left", padx=(0, 6))
+        self.entry = tk.Entry(bar, bg=CARD, fg=FG, insertbackground=FG, relief="flat", font=("Segoe UI", 11))
+        self.entry.pack(side="left", fill="x", expand=True, ipady=7)
+        self.entry.bind("<Return>", lambda e: self._send())
+        self.entry.bind("<Up>", lambda e: self._history(-1))
+        self.entry.bind("<Down>", lambda e: self._history(1))
+        self.send_btn = tk.Button(bar, text="Send", command=self._send, bg="#238636", fg="white", relief="flat",
+                                  activebackground="#2ea043", activeforeground="white", padx=16,
+                                  font=("Segoe UI", 10, "bold"))
+        self.send_btn.pack(side="left", padx=(6, 0))
+        self.entry.focus_set()
+
+    def _card(self, parent, label):
+        spec = core.SPECIALISTS[label]
+        color = AGENT_COLORS[label]
+        f = tk.Frame(parent, bg=CARD, highlightthickness=2, highlightbackground=CARD, cursor="hand2")
+        f.pack(fill="x", padx=12, pady=4)
+        dot = tk.Canvas(f, width=16, height=16, bg=CARD, highlightthickness=0)
+        dot.pack(side="left", padx=(8, 4), pady=8)
+        oval = dot.create_oval(3, 3, 13, 13, fill=MUTED, outline="")
+        box = tk.Frame(f, bg=CARD)
+        box.pack(side="left", fill="x", expand=True)
+        name = tk.Label(box, text=spec["title"] if label != "CHAT" else "Core (chat)", bg=CARD, fg=color,
+                        font=("Segoe UI", 10, "bold"), anchor="w")
+        name.pack(fill="x")
+        status = tk.Label(box, text="idle", bg=CARD, fg=MUTED, font=("Segoe UI", 8), anchor="w")
+        status.pack(fill="x")
+        for w in (f, dot, box, name, status):
+            w.bind("<Button-1>", lambda e, lb=label: self._force(lb))
+        self.cards[label] = {"frame": f, "dot": dot, "oval": oval, "status": status, "color": color}
+
+    def _side_box(self, parent, title):
+        tk.Label(parent, text=title, bg=PANEL, fg=FG, font=("Segoe UI", 11, "bold"), anchor="w"
+                 ).pack(fill="x", padx=12, pady=(12, 2))
+        box = tk.Text(parent, bg=CARD, fg=FG, font=("Segoe UI", 9), wrap="word", relief="flat", height=10,
+                      state="disabled", padx=8, pady=6)
+        box.pack(fill="both", expand=True, padx=12, pady=(0, 4))
+        return box
+
+    # ------------------------------------------------------------ helpers
+    def _set_card(self, label, state, detail=""):
+        card = self.cards.get(label)
+        if not card:
+            return
+        colors = {"idle": MUTED, "thinking": "#e3b341", "working": "#3fb950", "picked": card["color"]}
+        card["dot"].itemconfig(card["oval"], fill=colors.get(state, MUTED))
+        card["status"].config(text=(detail or state)[:30])
+
+    def _all_idle(self):
+        for label in self.cards:
+            self._set_card(label, "idle")
+
+    def _force(self, label):
+        self.forced = None if self.forced == label else label
+        for lb, card in self.cards.items():
+            card["frame"].config(highlightbackground=card["color"] if lb == self.forced else CARD)
+        if self.forced:
+            self._write(f"Forced specialist: {core.SPECIALISTS[self.forced]['title']} (click the card again for automatic routing)\n", "dim")
+        else:
+            self._write("Automatic routing on.\n", "dim")
+
+    def _toggle_voice(self):
+        core.VOICE_ON = self.voice_var.get()
+
+    def _set_busy(self, busy):
+        self.busy = busy
+        self.send_btn.config(state="disabled" if busy else "normal")
+        self.mic_btn.config(state="disabled" if busy else "normal")
+
+    def _write(self, text, tag=None):
+        self.text.config(state="normal")
+        if tag is None:
+            tag = self._tag_for(text)
+        self.text.insert("end", text, tag) if tag else self.text.insert("end", text)
+        self.text.see("end")
+        self.text.config(state="disabled")
+
+    @staticmethod
+    def _tag_for(text):
+        t = text.strip()
+        if "[OK]" in t:
+            return "ok"
+        if "[FAILED]" in t or t.startswith(("ERROR", "[PLAN] Stopped")) or "[FAIL]" in t:
+            return "bad"
+        if t.startswith("[PLAN]") or t.startswith("--- Step"):
+            return "plan"
+        if "[PASS]" in t:
+            return "ok"
+        if t.startswith("AVENGERS ["):
+            m = re.match(r"AVENGERS \[([^\]]+)\]", t)
+            if m:
+                for lb, spec in core.SPECIALISTS.items():
+                    if spec["title"] == m.group(1):
+                        return lb
+            return "reply"
+        m = re.match(r"\[([^\]]+)\]", t)
+        if m:
+            for lb, spec in core.SPECIALISTS.items():
+                if spec["title"] == m.group(1):
+                    return lb
+        return None
+
+    # ------------------------------------------------------------ input
+    def _history(self, step):
+        if not self.history:
+            return
+        self.hist_pos = max(0, min(len(self.history), self.hist_pos + step))
+        self.entry.delete(0, "end")
+        if self.hist_pos < len(self.history):
+            self.entry.insert(0, self.history[self.hist_pos])
+
+    def _send(self):
+        if self.busy:
+            return
+        text = self.entry.get().strip()
+        if not text:
+            return
+        self.entry.delete(0, "end")
+        self.history.append(text)
+        self.hist_pos = len(self.history)
+        self._write(f"\nYou> {text}\n", "you")
+        self._handle(text)
+
+    def _handle(self, text):
+        low = text.lower()
+        if low in ("exit", "quit"):
+            self.root.destroy()
+            return
+        if low == "/help":
+            self._write(core.HELP.replace("  /talk ", "  (/talk and /listen are for the terminal; use the Mic button here)\n  /talk ", 1) + "\n", "dim")
+        elif low == "/tools":
+            for s in core.SPECIALISTS.values():
+                self._write(f"  {s['title']}: " + (", ".join(s["tools"]) or "(no tools, talk only)") + "\n", "dim")
+        elif low.startswith("/agent"):
+            lb = core.pick_agent(text[6:])
+            if lb:
+                self.forced = None
+                self._force(lb)
+            else:
+                self._write("  Unknown specialist. Try: iron, captain, spider, hulk, widow, chat\n", "bad")
+        elif low == "/auto":
+            if self.forced:
+                self._force(self.forced)
+        elif low.startswith("/voice"):
+            self.voice_var.set(low.endswith("on"))
+            self._toggle_voice()
+            self._write(f"  Voice replies: {'on' if core.VOICE_ON else 'off'}\n", "dim")
+        elif low == "/reset":
+            self.chat_log.clear()
+            self._write("  Conversation memory cleared.\n", "dim")
+        elif low in ("/talk", "/listen", "/mictest"):
+            self._write("  Use the Mic button here. (/talk, /listen and /mictest run in the terminal version.)\n", "dim")
+        elif low == "/memory":
+            self._submit_job(("fn", lambda: print(core.recall())))
+        elif low == "/selftest":
+            self._submit_job(("fn", core.selftest))
+        elif low == "/undo":
+            self._submit_job(("fn", lambda: print(core.organize_undo())))
+        elif low.startswith(("/organize", "/organise")):
+            parts = text.split(None, 1)
+            self._submit_job(("organize", parts[1].strip() if len(parts) > 1 else "Downloads"))
+        elif low.startswith("/plan"):
+            goal = text[5:].strip()
+            if goal:
+                self._submit_job(("plan", goal))
+            else:
+                self._write("  Usage: /plan research the latest python version, then add a note about it\n", "dim")
+        elif low.startswith("/"):
+            self._write("  Unknown command. Type /help.\n", "dim")
+        elif core.looks_like_shell(text):
+            self._write("  That looks like a terminal command, not a request for me. Run it in PowerShell.\n", "bad")
+        else:
+            self._submit_job(("req", text))
+
+    # ------------------------------------------------------------ mic
+    def _mic(self):
+        if self.busy:
+            return
+        self._submit_job(("mic",))
+
+    def _do_mic(self):
+        stream = None
+        try:
+            stream, read_block = core._open_mic()
+            self.q.put(("status", "mic", "loading speech model..."))
+            core._load_whisper()
+            noise = core._calibrate(read_block)
+            try:
+                import winsound
+                winsound.Beep(900, 120)
+            except Exception:
+                pass
+            self.q.put(("status", "mic", "listening - speak now"))
+            audio = core.record_utterance(read_block, wait_seconds=8, noise_level=noise)
+            if audio is None:
+                self.q.put(("out", "  Heard nothing. Try again, closer and a little louder.\n"))
+                return
+            heard = core.transcribe(audio)
+            cmd = core.parse_wake(heard)
+            if cmd:
+                heard = cmd
+            if not heard:
+                self.q.put(("out", "  Heard nothing clear. Try again.\n"))
+                return
+            self.q.put(("heard", heard))
+        except Exception as e:
+            self.q.put(("out", f"ERROR: {type(e).__name__}: {e}\n"))
+        finally:
+            if stream is not None:
+                try:
+                    stream.stop(); stream.close()
+                except Exception:
+                    pass
+            self.q.put(("status", "mic", ""))
+
+    # ------------------------------------------------------------ worker thread
+    def _submit_job(self, job):
+        self.jobs.put(job)
+        if job[0] != "panels":
+            self._set_busy(True)
+
+    def _worker(self):
+        while True:
+            job = self.jobs.get()
+            try:
+                kind = job[0]
+                if kind == "req":
+                    core.run_request(job[1], self.chat_log, self.forced)
+                elif kind == "plan":
+                    core.plan_request(job[1], self.chat_log)
+                elif kind == "organize":
+                    out = core.organize_preview(job[1])
+                    print(out)
+                    if "PREVIEW ONLY" in out:
+                        print(core.organize_apply(job[1]))
+                elif kind == "fn":
+                    job[1]()
+                elif kind == "mic":
+                    self._do_mic()
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+            finally:
+                try:
+                    tasks, mem = core.list_tasks(), core.recall()
+                except Exception:
+                    tasks, mem = "", ""
+                self.q.put(("panels", tasks, mem))
+                self.q.put(("done",))
+
+    def _confirm_from_worker(self, message):
+        if core.VOICE_ON:
+            try:
+                core.speak("I need your permission. Please check the screen.")
+            except Exception:
+                pass
+        box, ev = {}, threading.Event()
+        self.q.put(("confirm", message, box, ev))
+        ev.wait()
+        return box.get("ok", False)
+
+    def _ollama_watch(self):
+        while True:
+            try:
+                names = [m["name"] for m in requests.get(core.OLLAMA_BASE + "/api/tags", timeout=4).json().get("models", [])]
+                ok = core.MODEL in names or f"{core.MODEL}:latest" in names
+                self.q.put(("ollama", ok, "online" if ok else f"model {core.MODEL} missing"))
+            except Exception:
+                self.q.put(("ollama", False, "offline - run: ollama serve"))
+            time.sleep(15)
+
+    # ------------------------------------------------------------ main-thread event pump
+    def _poll(self):
+        try:
+            while True:
+                item = self.q.get_nowait()
+                kind = item[0]
+                if kind == "out":
+                    self._write(item[1])
+                elif kind == "event":
+                    self._on_event(item[1], item[2])
+                elif kind == "confirm":
+                    self._write(f"\n[PERMISSION] {item[1]}\n", "perm")
+                    item[2]["ok"] = messagebox.askyesno("AVENGERS needs your permission", item[1] + "\n\nAllow?", parent=self.root)
+                    self._write("  -> allowed\n" if item[2]["ok"] else "  -> denied\n", "ok" if item[2]["ok"] else "bad")
+                    item[3].set()
+                elif kind == "panels":
+                    self._fill(self.tasks_box, item[1])
+                    self._fill(self.mem_box, item[2])
+                elif kind == "heard":
+                    self.entry.delete(0, "end")
+                    self.entry.insert(0, item[1])
+                    self._write(f"  Heard: {item[1]}\n", "dim")
+                    if self.autorun_var.get():
+                        self.root.after(50, self._send_after_mic)
+                    else:
+                        self._write("  Check the text, then press Enter to run it (or edit it first).\n", "dim")
+                elif kind == "status":
+                    self.mic_btn.config(text=f"\U0001F3A4 {item[2]}" if item[2] else "\U0001F3A4 Mic")
+                elif kind == "ollama":
+                    self.ollama_lbl.config(text=f"Ollama: {item[2]}", fg="#3fb950" if item[1] else "#f85149")
+                elif kind == "done":
+                    if self.jobs.empty():
+                        self._set_busy(False)
+                        self.entry.focus_set()
+        except queue.Empty:
+            pass
+        self.root.after(50, self._poll)
+
+    def _send_after_mic(self):
+        self._set_busy(False)
+        self._send()
+
+    def _fill(self, box, text):
+        box.config(state="normal")
+        box.delete("1.0", "end")
+        box.insert("end", (text or "").strip() or "(nothing yet)")
+        box.config(state="disabled")
+
+    def _on_event(self, kind, info):
+        label = info.get("label")
+        if kind == "request":
+            self._all_idle()
+            self._set_card("CHAT", "thinking", "routing...")
+        elif kind == "route":
+            self._all_idle()
+            self._set_card(label, "picked", "picked")
+        elif kind == "thinking":
+            self._all_idle()
+            self._set_card(label, "thinking", "thinking...")
+        elif kind == "tool":
+            self._all_idle()
+            self._set_card(label, "working", f"using {info.get('name', '')}")
+        elif kind == "plan":
+            self.plan_lbl.config(text=f"Plan: {len(info['steps'])} steps")
+        elif kind == "step":
+            self._all_idle()
+            self._set_card(label, "picked", f"step {info['index']}/{info['total']}")
+            self.plan_lbl.config(text=f"Plan: step {info['index']} of {info['total']} - {info['task'][:60]}")
+        elif kind == "plan_done":
+            self.plan_lbl.config(text="Plan finished" if info.get("ok") else "Plan stopped: a step failed")
+            self.root.after(6000, lambda: self.plan_lbl.config(text=""))
+        elif kind == "idle":
+            self._all_idle()
+
+
+def main():
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

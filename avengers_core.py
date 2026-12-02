@@ -1,5 +1,5 @@
 """
-AVENGERS Core v0.7  -  router + five specialist agents (free, local, Ollama)
+AVENGERS Core v0.9  -  router + five specialist agents (free, local, Ollama)
 
 Run:    python avengers_core.py
 Model:  set AVENGERS_MODEL to change it (default: qwen-ufo)
@@ -10,7 +10,7 @@ How a request flows
   3. The specialist can use ONLY its own tools. Risky tools ask you y/N first.
   4. You get a short answer plus a list of what REALLY ran, written by code, not by the model.
 
-Commands:  /help  /tools  /agent NAME  /auto  /voice on|off  /memory  /talk  /listen  /mictest  /organize [folder]  /undo  /selftest  /reset  exit
+Commands:  /help  /tools  /agent NAME  /auto  /voice on|off  /memory  /talk  /listen  /mictest  /organize [folder]  /undo  /plan GOAL  /selftest  /reset  exit
 """
 import ctypes
 import datetime
@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 import requests
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 import warnings as _warnings
 _warnings.filterwarnings("ignore", message="Revert to STA COM")
 OLLAMA_CHAT = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/chat")
@@ -37,6 +37,18 @@ HOME = Path.home().resolve()
 DATA_DIR = HOME / "avengers_data"  # tasks, notes and the action log live here
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 VOICE_ON = False
+EVENT_HOOK = None    # the desktop window sets this to follow what the agents are doing
+CONFIRM_HOOK = None  # the desktop window sets this to ask permission with a Yes/No dialog
+LAST_OK = True       # did the most recent request finish without a failed action?
+
+
+def emit(kind, **info):
+    """Tell the window (if any) what is happening. Never breaks the agent."""
+    if EVENT_HOOK:
+        try:
+            EVENT_HOOK(kind, info)
+        except Exception:
+            pass
 
 # Only these apps can be opened (and closed) by name.
 APPS = {
@@ -81,6 +93,11 @@ def log(line):
 
 
 def confirm(message: str) -> bool:
+    if CONFIRM_HOOK:  # desktop window: it shows a dialog (and speaks the notice itself)
+        try:
+            return bool(CONFIRM_HOOK(message))
+        except Exception:
+            return False
     if VOICE_ON:
         try:
             speak("I need your permission. Please check the screen and answer on the keyboard.")
@@ -879,6 +896,7 @@ def call_model(messages, tools=None):
 def execute_tool(label, name, args):
     """Run one tool call safely. Returns (result_text, ok)."""
     spec = SPECIALISTS[label]
+    emit("tool", label=label, name=name)
     if name not in spec["tools"] or name not in TOOLS:
         result = f"ERROR: tool '{name}' is not available to {spec['title']}."
     else:
@@ -910,6 +928,7 @@ def run_specialist(label, user_text, chat_log):
     actions, nudged, done_calls = [], False, set()
 
     for step in range(1, MAX_STEPS + 1):
+        emit("thinking", label=label)
         msg = call_model(messages, schema or None)
         messages.append(msg)
         calls = msg.get("tool_calls") or []
@@ -1131,6 +1150,8 @@ def present(label, how, user_text, reply, actions, chat_log):
 
 def run_fast(calls, user_text, chat_log):
     if calls[0][0] == "CLARIFY":
+        global LAST_OK
+        LAST_OK = False
         msg = "I did not catch exactly what to type. Say: type, then the exact words."
         print(paint("\n[Core] (voice rule)", "97") + "\n  " + msg)
         if VOICE_ON:
@@ -1140,6 +1161,7 @@ def run_fast(calls, user_text, chat_log):
                 pass
         return
     actions = []
+    emit("route", label=calls[0][0])
     for label, name, args in calls:
         print(paint(f"  [{SPECIALISTS[label]['title']}] {name}({_short_args(args)})", SPECIALISTS[label]["color"]))
         result, ok = execute_tool(label, name, args)
@@ -1151,11 +1173,14 @@ def run_fast(calls, user_text, chat_log):
         if name == "open_app":
             time.sleep(1.0)
     main_label = calls[min(len(actions), len(calls)) - 1][0]
+    LAST_OK = bool(actions) and all(a[2] for a in actions)
     present(main_label, "voice rule: no model needed", user_text, summarize_actions(actions), actions, chat_log)
 
 
 def respond(label, how, user_text, chat_log):
+    global LAST_OK
     reply, actions = run_specialist(label, user_text, chat_log)
+    LAST_OK = not any(not a[2] for a in actions) and not reply.startswith("Stopped:")
     return present(label, how, user_text, reply, actions, chat_log)
 
 
@@ -1365,7 +1390,10 @@ def talk_loop(chat_log, forced=None):
 
 
 def run_request(text, chat_log, forced=None):
-    """Route and answer one request (shared by typing and voice)."""
+    """Route and answer one request (shared by typing, voice, the window and plans)."""
+    global LAST_OK
+    LAST_OK = False
+    emit("request", label=None)
     try:
         if not forced:
             calls = fast_command(text)
@@ -1376,15 +1404,107 @@ def run_request(text, chat_log, forced=None):
             label, how = forced, "forced"
         else:
             label, how = route(text)
+        emit("route", label=label)
         respond(label, how, text, chat_log)
     except requests.exceptions.ConnectionError:
+        LAST_OK = False
         print("ERROR: cannot reach Ollama. Is it running?  (try: ollama serve)")
     except requests.exceptions.Timeout:
+        LAST_OK = False
         print("ERROR: the model took too long to answer. Try again, or close heavy apps to free RAM.")
     except Exception as e:
+        LAST_OK = False
         print(f"ERROR: {type(e).__name__}: {e}")
-    if len(chat_log) > 10:
-        del chat_log[:-10]
+    finally:
+        emit("idle")
+        if len(chat_log) > 10:
+            del chat_log[:-10]
+
+
+# ============================================================== PLANNING (Phase 6)
+# "/plan research the latest python version, then add a note about it"
+# A goal is split into small steps. Each step goes through the normal router, so every safety
+# rule and y/N permission still applies. If a step fails, the plan stops (nothing runs blindly).
+MAX_PLAN_STEPS = 6
+_PLAN_SPLIT = re.compile(
+    r"\s*(?:,\s*and\s+then\s+|\s+and\s+then\s+|,\s*then\s+|\s+then\s+|;\s*|\.\s+(?=[A-Z])|"
+    r"\s+after\s+that,?\s+|,\s*after\s+that,?\s+|\s+finally,?\s+|,\s*finally,?\s+)", re.I)
+_NUMBERED = re.compile(r"(?:^|\s)(?:\d+[.)])\s+")
+
+
+def split_plan(goal: str):
+    """Rule-based split into steps (no model). Returns a list of 1..MAX_PLAN_STEPS strings."""
+    goal = goal.strip()
+    if len(_NUMBERED.findall(" " + goal)) >= 2:
+        parts = [x for x in _NUMBERED.split(" " + goal) if x.strip()]
+    else:
+        parts = _PLAN_SPLIT.split(goal)
+    steps = [x.strip(" ,.;") for x in parts if x and x.strip(" ,.;")]
+    return steps[:MAX_PLAN_STEPS]
+
+
+def _model_split(goal: str):
+    """Ask the model to break one long goal into steps. Falls back to [goal] if the answer is unusable."""
+    prompt = ("Break the user's goal into 2 to 5 short, separate steps, each one simple action "
+              "(open an app, type text, research something, add a task or note, list files). "
+              "Reply with ONLY a JSON list of strings, nothing else.")
+    try:
+        msg = call_model([{"role": "system", "content": prompt}, {"role": "user", "content": goal}], None)
+        found = re.search(r"\[.*\]", msg.get("content", ""), re.S)
+        steps = json.loads(found.group(0)) if found else []
+        steps = [str(x).strip() for x in steps if isinstance(x, str) and x.strip()]
+        if 2 <= len(steps) <= MAX_PLAN_STEPS:
+            return steps
+    except Exception:
+        pass
+    return [goal]
+
+
+def plan_request(goal, chat_log, forced=None):
+    """Split a goal into steps and run them in order. Stops at the first failed step."""
+    steps = split_plan(goal)
+    if len(steps) == 1 and len(goal.split()) >= 10:
+        steps = _model_split(goal)
+    print(paint(f"\n[PLAN] {len(steps)} step{'s' if len(steps) != 1 else ''}:", "93"))
+    for i, st in enumerate(steps, 1):
+        print(f"  {i}. {st}")
+    emit("plan", steps=steps)
+    ok_all, done = True, 0
+    for i, st in enumerate(steps, 1):
+        label = forced or route_by_rules(st) or "CHAT"
+        emit("step", label=label, index=i, total=len(steps), task=st)
+        print(paint(f"\n--- Step {i}/{len(steps)}: {st}", "93"))
+        run_request(st, chat_log, forced)
+        if not LAST_OK:
+            ok_all = False
+            print(paint(f"[PLAN] Stopped at step {i}: it did not finish cleanly, so later steps were not run.", "91"))
+            break
+        done += 1
+    if ok_all:
+        print(paint(f"\n[PLAN] Finished all {len(steps)} steps.", "92"))
+        if VOICE_ON:
+            try:
+                speak(f"Plan finished. {len(steps)} steps done.")
+            except Exception:
+                pass
+    emit("plan_done", ok=ok_all, done=done, total=len(steps))
+    emit("idle")
+    return ok_all
+
+
+# Text that is really a terminal command (people paste these by mistake); the agent should not run them.
+_SHELL = re.compile(
+    r"^\s*(?:\(\.venv\)\s*|PS\s+[A-Za-z]:\\\S*>\s*|[A-Za-z]:\\\S*>\s*)*(?:"
+    r"git\s+(?:add|commit|push|pull|status|clone|log|diff|remote|checkout|branch|init|fetch|merge|stash)\b|"
+    r"pip3?\s+(?:install|uninstall|list|show|freeze)\b|"
+    r"python3?\s+(?:-\w|-m\b|\S+\.py\b)|py\s+\S+\.py\b|"
+    r"npm\s+(?:install|run|start|i)\b|ollama\s+(?:serve|run|pull|list|ps)\b|"
+    r"cd\s+[/\\\"~.\w:%$]|findstr\s|for\s+/f\b|set-executionpolicy\b|"
+    r"get-childitem\b|select-string\b|copy-item\b|\.venv\\)", re.I)
+
+
+def looks_like_shell(text: str) -> bool:
+    return bool(_SHELL.match(text or ""))
 
 
 def listen_loop(chat_log, forced=None):
@@ -1600,6 +1720,27 @@ def selftest():
             except Exception:
                 pass
     check("memory: remember, dedupe, refuse secrets, recall, forget", memory_cycle, ok=lambda r: r is True)
+    # Planning, shell guard, window hooks
+    def plan_and_hooks():
+        a = split_plan("research python, then add a note about it and then list my tasks")
+        b = split_plan("1. open notepad 2. type hello 3. close notepad")
+        c = split_plan("open notepad")
+        if len(a) != 3 or len(b) != 3 or c != ["open notepad"]:
+            return f"ERROR: bad split {a} {b} {c}"
+        if not (looks_like_shell("git push") and looks_like_shell("python avengers_core.py")
+                and looks_like_shell("(.venv) PS C:\\x> cd C:\\y") and not looks_like_shell("open notepad")
+                and not looks_like_shell("python is a good language")):
+            return "ERROR: shell guard wrong"
+        global EVENT_HOOK, CONFIRM_HOOK
+        seen, old_e, old_c = [], EVENT_HOOK, CONFIRM_HOOK
+        EVENT_HOOK, CONFIRM_HOOK = (lambda k, i: seen.append(k)), (lambda m: True)
+        try:
+            emit("x")
+            ok = confirm("test") is True and seen == ["x"]
+        finally:
+            EVENT_HOOK, CONFIRM_HOOK = old_e, old_c
+        return True if ok else "ERROR: hooks not working"
+    check("plan splitting, shell guard, window hooks", plan_and_hooks, ok=lambda r: r is True)
     # Safety rules
     check("blocked PowerShell pattern is refused", lambda: run_powershell("Remove-Item C:\\x -Recurse"),
           ok=lambda r: str(r).startswith("BLOCKED"))
@@ -1630,6 +1771,7 @@ HELP = """Commands:
   /organize [folder]  preview, then (after you say y) sort a folder into Documents, Images, ...
                    default folder is Downloads. Moves only, never deletes.
   /undo            put back the files from the last /organize
+  /plan GOAL       do several steps in order, e.g. /plan research python 3.13, then add a note about it
   /memory          show everything I remember about you (say "remember that ..." / "forget memory 3")
   /talk            push-to-talk (most reliable): Enter, speak, check the text, Enter to run
   /listen          hands-free voice mode: say "Avengers, <command>" (offline, Faster-Whisper)
@@ -1710,8 +1852,9 @@ def main():
         if low.startswith("/organize") or low.startswith("/organise"):
             folder = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else "Downloads"
             try:
-                print(organize_preview(folder))
-                if "PREVIEW ONLY" in organize_preview(folder):
+                out = organize_preview(folder)
+                print(out)
+                if "PREVIEW ONLY" in out:
                     print(organize_apply(folder))
             except Exception as e:
                 print(f"ERROR: {type(e).__name__}: {e}")
@@ -1724,6 +1867,13 @@ def main():
             continue
         if low == "/memory":
             print(recall())
+            continue
+        if low.startswith("/plan"):
+            goal = text[5:].strip()
+            if goal:
+                plan_request(goal, chat_log, forced)
+            else:
+                print("  Usage: /plan research the latest python version, then add a note about it")
             continue
         if low == "/talk":
             try:
@@ -1752,6 +1902,9 @@ def main():
             continue
         if low.startswith("/"):
             print("  Unknown command. Type /help.")
+            continue
+        if looks_like_shell(text):
+            print("  That looks like a terminal command, not a request for me. Run it in PowerShell.")
             continue
 
         run_request(text, chat_log, forced)
