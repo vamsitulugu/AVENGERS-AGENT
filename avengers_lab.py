@@ -6,6 +6,7 @@ falling back to your default browser. Pure standard library: nothing to install,
 It does not import or change avengers_core.py, so the agents and voice commands are unaffected.
 """
 import http.server
+import json
 import os
 import shutil
 import socketserver
@@ -14,8 +15,14 @@ import sys
 import threading
 import webbrowser
 
+from lab_bridge import LabState
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab")
 PORT = int(os.environ.get("AVENGERS_LAB_PORT", "8765"))
+
+
+STATE = LabState()
+HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -26,6 +33,36 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def _reply(self, code, body=b"", ctype="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path.split("?")[0] == "/api/state":
+            if self.headers.get("Host") not in HOSTS:  # blocks DNS-rebinding style reads
+                return self._reply(403)
+            return self._reply(200, json.dumps(STATE.snapshot()).encode())
+        super().do_GET()
+
+    def do_POST(self):
+        # Only the local desktop window may report events: loopback client, our own Host, and no browser Origin.
+        if self.path != "/api/event" or self.client_address[0] != "127.0.0.1" or self.headers.get("Host") not in HOSTS \
+                or self.headers.get("Origin"):
+            return self._reply(403)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= 16384:
+                return self._reply(400)
+            data = json.loads(self.rfile.read(n))
+            STATE.apply(data.get("kind"), data.get("info"))
+        except Exception:
+            return self._reply(400)
+        self._reply(204)
 
 
 def open_window(url):

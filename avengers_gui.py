@@ -22,6 +22,7 @@ from tkinter import messagebox
 import requests
 
 import avengers_core as core
+import lab_bridge  # forwards agent events to the 3D lab (best effort, never blocks)
 
 core.USE_COLOR = False  # the window does its own colours
 
@@ -66,7 +67,7 @@ class App:
         self._build()
         sys.stdout = QueueWriter(self.q)
         sys.stderr = QueueWriter(self.q)
-        core.EVENT_HOOK = lambda kind, info: self.q.put(("event", kind, info))
+        core.EVENT_HOOK = self._hook
         core.CONFIRM_HOOK = self._confirm_from_worker
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._ollama_watch, daemon=True).start()
@@ -137,6 +138,10 @@ class App:
         tk.Button(bar, text="3D Lab", command=self._open_lab, bg=CARD, fg=FG, relief="flat", activebackground=LINE,
                   activeforeground=FG, padx=10, font=("Segoe UI", 10)).pack(side="left", padx=(6, 0))
         self.entry.focus_set()
+
+    def _hook(self, kind, info):
+        self.q.put(("event", kind, info))
+        lab_bridge.send(kind, info)
 
     def _open_lab(self):
         import subprocess
