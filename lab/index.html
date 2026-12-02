@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>AVENGERS LAB</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;background:#05070a;overflow:hidden;font:12px 'Segoe UI',sans-serif;color:#9fb4c4}
+canvas{display:block}
+#bar{position:fixed;left:14px;bottom:14px;display:flex;gap:6px}
+#bar button{background:#0c1118;color:#9fb4c4;border:1px solid #1d2a36;padding:6px 12px;cursor:pointer;font:inherit;letter-spacing:.06em}
+#bar button:hover{border-color:#2fd6ff;color:#fff}
+#tag{position:fixed;left:14px;top:12px;letter-spacing:.3em;font-size:11px;color:#5d7486}
+#err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:#05070a;color:#f85149;padding:40px;text-align:center}
+</style></head><body>
+<div id="tag">AVENGERS LAB &middot; PHASE 1</div>
+<div id="bar"><button data-v="wide">WIDE</button><button data-v="command">COMMAND</button><button data-v="racks">SERVERS</button><button data-v="west">WEST WALL</button><button data-v="reset">RESET</button></div>
+<div id="err"></div>
+<script type="module" src="js/main.js"></script>
+</body></html>

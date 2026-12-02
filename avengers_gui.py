@@ -134,7 +134,13 @@ class App:
                                   activebackground="#2ea043", activeforeground="white", padx=16,
                                   font=("Segoe UI", 10, "bold"))
         self.send_btn.pack(side="left", padx=(6, 0))
+        tk.Button(bar, text="3D Lab", command=self._open_lab, bg=CARD, fg=FG, relief="flat", activebackground=LINE,
+                  activeforeground=FG, padx=10, font=("Segoe UI", 10)).pack(side="left", padx=(6, 0))
         self.entry.focus_set()
+
+    def _open_lab(self):
+        import subprocess
+        subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "avengers_lab.py")])
 
     def _card(self, parent, label):
         spec = core.SPECIALISTS[label]
