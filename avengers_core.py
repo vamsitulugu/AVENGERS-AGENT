@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 import requests
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 OLLAMA_CHAT = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/chat")
 OLLAMA_BASE = OLLAMA_CHAT.rsplit("/api/", 1)[0]
 MODEL = os.environ.get("AVENGERS_MODEL", "qwen-ufo")
@@ -489,6 +489,10 @@ TOOLS = {
     "system_info": (system_info, _tool("system_info", "Report CPU, RAM, disk, battery and GPU usage.", {}, [])),
 }
 
+# Tools whose output is shown to you exactly as returned (the model cannot reword or invent it).
+DISPLAY_TOOLS = {"list_tasks", "list_dir", "find_files", "read_notes", "get_time",
+                 "system_info", "list_windows", "clipboard_get"}
+
 # ------------------------------------------------------ the specialists
 SPECIALISTS = {
     "IRON_MAN": {
@@ -651,7 +655,7 @@ def run_specialist(label, user_text, chat_log):
                 result, ok = execute_tool(label, name, args)
             first = result.strip().splitlines()[0][:160] if result.strip() else ""
             print(f"      -> {first}")
-            actions.append((name, args, ok))
+            actions.append((name, args, ok, result))
             messages.append({"role": "tool", "tool_name": name, "content": result})
     return "Stopped: too many steps without finishing.", actions
 
@@ -671,8 +675,14 @@ def respond(label, how, user_text, chat_log):
     if actions:
         bad = sum(1 for a in actions if not a[2])
         print(f"  Actions: {len(actions) - bad} done" + (f", {bad} failed" if bad else ""))
-        for name, args, ok in actions:
+        for name, args, ok, _res in actions:
             print(f"    [{'OK' if ok else 'FAILED'}] {name}({_short_args(args)})")
+        shown = [(n, r) for n, a, ok, r in actions if ok and n in DISPLAY_TOOLS]
+        if shown:
+            print("  Exact output (straight from the tool, not written by the model):")
+            for n, r in shown:
+                for line in r.strip().splitlines()[:30]:
+                    print("    " + line[:160])
     if VOICE_ON and reply:
         try:
             speak(reply)
