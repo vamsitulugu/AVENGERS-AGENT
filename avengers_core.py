@@ -1,5 +1,5 @@
 """
-AVENGERS Core v0.5  -  router + five specialist agents (free, local, Ollama)
+AVENGERS Core v0.7  -  router + five specialist agents (free, local, Ollama)
 
 Run:    python avengers_core.py
 Model:  set AVENGERS_MODEL to change it (default: qwen-ufo)
@@ -10,7 +10,7 @@ How a request flows
   3. The specialist can use ONLY its own tools. Risky tools ask you y/N first.
   4. You get a short answer plus a list of what REALLY ran, written by code, not by the model.
 
-Commands:  /help  /tools  /agent NAME  /auto  /voice on|off  /organize [folder]  /undo  /selftest  /reset  exit
+Commands:  /help  /tools  /agent NAME  /auto  /voice on|off  /talk  /listen  /mictest  /organize [folder]  /undo  /selftest  /reset  exit
 """
 import ctypes
 import datetime
@@ -26,7 +26,9 @@ from urllib.parse import urlparse
 
 import requests
 
-VERSION = "0.5.0"
+VERSION = "0.7.2"
+import warnings as _warnings
+_warnings.filterwarnings("ignore", message="Revert to STA COM")
 OLLAMA_CHAT = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/chat")
 OLLAMA_BASE = OLLAMA_CHAT.rsplit("/api/", 1)[0]
 MODEL = os.environ.get("AVENGERS_MODEL", "qwen-ufo")
@@ -79,6 +81,11 @@ def log(line):
 
 
 def confirm(message: str) -> bool:
+    if VOICE_ON:
+        try:
+            speak("I need your permission. Please check the screen and answer on the keyboard.")
+        except Exception:
+            pass
     answer = input(f"\n[PERMISSION] {message}\nAllow? (y/N): ").strip().lower()
     return answer in ("y", "yes")
 
@@ -577,7 +584,7 @@ def speak(text: str) -> str:
     """Speak text aloud with the built-in Windows voice (free, offline)."""
     script = ("Add-Type -AssemblyName System.Speech; "
               "$t=[Console]::In.ReadToEnd(); "
-              "(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($t)")
+              "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate=1; $s.Volume=100; $s.Speak($t)")
     subprocess.run(["powershell", "-NoProfile", "-Command", script],
                    input=text[:500], text=True, timeout=90)
     return f"Spoke {min(len(text), 500)} characters."
@@ -710,6 +717,7 @@ def build_prompt(label):
 
 # --------------------------------------------------------------- router
 ROUTE_RULES = [
+    ("HULK", r"^\W*(?:please\s+)?(?:type|write)\b(?!.*\b(file|folder|code|script|report|email|note)\b)"),
     ("IRON_MAN", r"\b(organi[sz]e|tidy|declutter|clean ?up|sort)\b.*\b(downloads?|folders?|files?|desktop|documents)\b"),
     ("IRON_MAN", r"\bundo\b.*\b(organi[sz]\w*|move\w*|sort\w*)\b"),
     ("BLACK_WIDOW", r"\b(research|look ?up|wikipedia|google|news|search (the )?(web|online|internet))\b"),
@@ -719,6 +727,7 @@ ROUTE_RULES = [
     ("IRON_MAN", r"\bpowershell\b"),
     ("HULK", r"^\s*(open|launch|close|quit)\b"),
     ("HULK", r"\btype\b.*\b(in|into)\b"),
+    ("HULK", r"\b(notepad|calculator|paint|window)\b.*\b(type|write)\b|\b(type|write)\b.*\b(notepad|window)\b"),
     ("CAPTAIN", r"\b(tasks?|to-?dos?|remind\w*|notes?|agenda|schedule|priorit\w+)\b"),
     ("SPIDER_MAN", r"\b(clipboard|copy|speak|say aloud|read aloud|notify|notification|ram|cpu|gpu|battery|disk|system info|time|date)\b"),
     ("IRON_MAN", r"\b(code|script|python|files?|folders?|read|write|debug)\b"),
@@ -781,6 +790,12 @@ def execute_tool(label, name, args):
         except Exception as e:
             result = f"ERROR: {type(e).__name__}: {e}"
     ok = not result.startswith(("ERROR", "DENIED", "BLOCKED"))
+    if ok and name == "type_text":
+        global LAST_TYPED
+        LAST_TYPED = str(args.get("text", ""))
+    if ok and name == "open_app":
+        global LAST_APP
+        LAST_APP = str(args.get("name", "notepad")).strip().lower()
     short = {k: (v[:80] + "..." if isinstance(v, str) and len(v) > 80 else v) for k, v in args.items()}
     log(f"[{label}] {name}({short}) -> {'OK' if ok else 'FAIL'}: {result[:120]!r}")
     return result, ok
@@ -836,10 +851,141 @@ def _short_args(args):
     return text if len(text) <= 70 else text[:67] + "..."
 
 
-def respond(label, how, user_text, chat_log):
+LAST_APP = "notepad"
+LAST_TYPED = ""
+WINDOW_TITLES = {"notepad": "Notepad", "calc": "Calculator", "calculator": "Calculator", "paint": "Paint",
+                 "chrome": "Chrome", "edge": "Edge"}
+POLITE = re.compile(r"^(?:(?:please|hey|ok|okay|yeah|yes|so|first|now|just|alright|can you|could you|would you|"
+                    r"tell me|show me|go ahead and)\W+)+", re.I)
+CLAUSE_SPLIT = re.compile(r"(?:\s*[,.;]\s*(?:and\s+|then\s+)?|\s+(?:and then|then|and)\s+)"
+                          r"(?=(?:open|launch|start|type|write|close|quit|list|show|add|read|complete|finish)\b)", re.I)
+
+
+def _clause(text, default_target=None):
+    """Understand one simple command with strict rules (no model). Returns (label, tool, args), or None."""
+    t = POLITE.sub("", text.strip()).strip(" .,!?")
+    t = re.sub(r"(?:\s+(?:please|again|now|for me))+$", "", t, flags=re.I).strip(" .,!?")
+    low = t.lower()
+    m = re.match(r"^(?:open|launch|start)\s+(?:the\s+)?(?:app\s+)?(\w+)(?:\s+(?:app|window))?$", low)
+    if m and m.group(1) in APPS:
+        return ("HULK", "open_app", {"name": m.group(1)})
+    m = re.match(r"^(?:close|quit)\s+(?:the\s+)?(\w+)(?:\s+(?:app|window))?$", low)
+    if m and m.group(1) in APPS:
+        return ("HULK", "close_app", {"name": m.group(1)})
+    m = re.match(r"^(?:type|write)\s+(.+)$", t, re.I | re.S)
+    if m:
+        body, target = m.group(1).strip(), (default_target or LAST_APP)
+        body = re.split(r"[.!?]\s+(?=[A-Z])", body)[0]   # only the first sentence is typed
+        mt = re.search(r"\s+(?:in|into|on)\s+(?:the\s+)?(\w+)(?:\s+(?:window|app))?$", body, re.I)
+        if mt and mt.group(1).lower() in APPS:
+            target, body = mt.group(1).lower(), body[:mt.start()]
+        body = re.sub(r"^(?:the\s+)?(?:text|word|words|message)\s+", "", body, flags=re.I).strip().strip("\"'")
+        if re.match(r"^(?:a|an|the)?\s*(?:note|file|report|email|script|code|essay|letter|program|summary)\b", body, re.I):
+            return None  # not "type this text", let the specialists handle it
+        if body.lower() in ("it", "that", "this", "the same", "same", "same thing", "the same thing"):
+            body = LAST_TYPED  # "type it again"
+        if not body or re.search(r"\b(characters?|lines?|types|times|spaces?|letters?)\b", body, re.I):
+            return ("CLARIFY", "", {})
+        return ("HULK", "type_text", {"text": body, "window_title": WINDOW_TITLES.get(target, target.title())})
+    if re.match(r"^(?:what(?:'s| is)?\s+)?(?:the\s+)?(?:current\s+)?(?:time|date|day)(?:\s+(?:now|today|is it))?$", low) \
+            or low in ("what time is it", "what is the time", "what's the time", "what day is it", "what's the date"):
+        return ("SPIDER_MAN", "get_time", {})
+    if re.search(r"\b(ram|memory|cpu|gpu|battery|disk|system status|system info)\b", low) and len(low.split()) <= 10 \
+            and not re.search(r"\b(open|type|write|close|add|search|research|find|create)\b", low):
+        return ("SPIDER_MAN", "system_info", {})
+    if re.match(r"^(?:list|show|read|what(?:'s| are| is)?)\s*(?:me\s+)?(?:all\s+)?(?:my|the)?\s*(?:open\s+)?"
+                r"(?:tasks?|to-?do(?:s| list)?)(?:\s+list)?$", low):
+        return ("CAPTAIN", "list_tasks", {})
+    m = re.match(r"^add\s+(?:a\s+)?task\s*(?:to\s+|:)?\s*(.+)$", t, re.I)
+    if m:
+        body, due = m.group(1).strip(" ,:-"), ""
+        md = re.search(r"\s+due\s+(.+)$", body, re.I)
+        if md:
+            body, due = body[:md.start()].strip(), md.group(1).strip()
+        return ("CAPTAIN", "add_task", {"text": body, "due": due})
+    m = re.match(r"^(?:complete|finish|mark|tick off|delete|remove)\s+task\s+(?:number\s+)?#?(\d+)(?:\s+(?:as\s+)?(?:done|complete|completed|finished))?$", low)
+    if m:
+        return ("CAPTAIN", "complete_task", {"task_id": m.group(1)})
+    m = re.match(r"^(?:add|save|take)\s+(?:a\s+)?note\s*[:,]?\s*(.+)$", t, re.I)
+    if m:
+        return ("CAPTAIN", "add_note", {"text": m.group(1).strip()})
+    return None
+
+
+def fast_command(text):
+    """Strict, instant command understanding for the common voice/typed commands. None = ask the model."""
+    text = POLITE.sub("", text.strip())
+    default_target = None
+    mp = re.match(r"^(?:in|into|on)\s+(?:the\s+)?(\w+)(?:\s+(?:window|app))?\s*[,.]?\s+(?=(?:type|write)\b)", text, re.I)
+    if mp and mp.group(1).lower() in APPS:
+        default_target, text = mp.group(1).lower(), text[mp.end():]
+    parts = [p for p in CLAUSE_SPLIT.split(text) if p and p.strip(" .,!?")]
+    calls = []
+    for p in parts:
+        c = _clause(p, default_target)
+        if c is None:
+            if re.search(r"\b(type|write)\b", text, re.I) and \
+                    not re.search(r"\b(file|folder|code|script|report|email|essay|letter|note|summary|program)\b", text, re.I):
+                return [("CLARIFY", "", {})]   # never let the model guess what to type
+            return None
+        if c[0] == "CLARIFY":
+            return [c]
+        calls.append(c)
+    return calls or None
+
+
+def summarize_actions(actions):
+    """Short sentence(s) built from what the tools REALLY returned. Used for the reply and for speaking."""
+    out = []
+    for name, args, ok, result in actions:
+        first = result.strip().splitlines()[0] if result.strip() else ""
+        if not ok:
+            reason = re.sub(r"^(ERROR|DENIED|BLOCKED)\W*", "", first).strip()
+            out.append(f"{name.replace('_', ' ')} failed. {reason[:120]}".strip())
+        elif name == "open_app":
+            out.append(f"Opened {args.get('name', 'the app')}.")
+        elif name == "type_text":
+            out.append(f"Typed {len(str(args.get('text', '')))} characters into {args.get('window_title', 'the window')}.")
+        elif name == "get_time":
+            out.append("It is " + result.replace(",", "").strip() + ".")
+        elif name == "system_info":
+            bits = []
+            m = re.search(r"RAM: ([\d.]+) / ([\d.]+) GB \(([\d.]+)%\)", result)
+            if m:
+                bits.append(f"RAM is {float(m.group(3)):.0f} percent used, {m.group(1)} of {m.group(2)} gigabytes")
+            m = re.search(r"CPU: ([\d.]+)%", result)
+            if m:
+                bits.append(f"CPU is {float(m.group(1)):.0f} percent")
+            m = re.search(r"Battery: (\d+)%", result)
+            if m:
+                bits.append(f"battery is {m.group(1)} percent")
+            out.append((". ".join(bits) + ".") if bits else first)
+        elif name == "list_tasks":
+            rows = [r for r in result.strip().splitlines() if r.startswith("#")]
+            if not rows:
+                out.append("You have no open tasks.")
+            else:
+                titles = [re.sub(r"^#\d+ \[.\] ", "", r) for r in rows[:3]]
+                out.append(f"You have {len(rows)} task{'s' if len(rows) != 1 else ''}: " + "; ".join(titles) + ".")
+        else:
+            out.append(first[:160])
+    out = [o if o.endswith((".", "!", "?")) else o + "." for o in out if o]
+    return " ".join(out)
+
+
+def _speakable(reply):
+    text = re.sub(r"\n?\(?(?:No tool was used|chat only).*$", "", reply, flags=re.S).strip()
+    text = re.sub(r"https?://\S+", "link", text)
+    if len(text) > 240:
+        cut = text[:240]
+        end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "))
+        text = cut[:end + 1] if end > 60 else cut
+    return text
+
+
+def present(label, how, user_text, reply, actions, chat_log):
     spec = SPECIALISTS[label]
     print(paint(f"\n[{spec['title']}] ({how})", spec["color"]))
-    reply, actions = run_specialist(label, user_text, chat_log)
     print(paint(f"\nAVENGERS [{spec['title']}]> ", spec["color"]) + reply)
     if label == "CHAT":
         print("  (chat only: no tools were used, nothing was run on your computer)")
@@ -856,11 +1002,331 @@ def respond(label, how, user_text, chat_log):
                     print("    " + line[:160])
     if VOICE_ON and reply:
         try:
-            speak(reply)
+            speak(_speakable(reply))
         except Exception:
             pass
     chat_log.append((user_text, reply))
     return reply
+
+
+def run_fast(calls, user_text, chat_log):
+    if calls[0][0] == "CLARIFY":
+        msg = "I did not catch exactly what to type. Say: type, then the exact words."
+        print(paint("\n[Core] (voice rule)", "97") + "\n  " + msg)
+        if VOICE_ON:
+            try:
+                speak(msg)
+            except Exception:
+                pass
+        return
+    actions = []
+    for label, name, args in calls:
+        print(paint(f"  [{SPECIALISTS[label]['title']}] {name}({_short_args(args)})", SPECIALISTS[label]["color"]))
+        result, ok = execute_tool(label, name, args)
+        first = result.strip().splitlines()[0][:160] if result.strip() else ""
+        print(f"      -> {first}")
+        actions.append((name, args, ok, result))
+        if not ok:
+            break
+        if name == "open_app":
+            time.sleep(1.0)
+    main_label = calls[min(len(actions), len(calls)) - 1][0]
+    present(main_label, "voice rule: no model needed", user_text, summarize_actions(actions), actions, chat_log)
+
+
+def respond(label, how, user_text, chat_log):
+    reply, actions = run_specialist(label, user_text, chat_log)
+    return present(label, how, user_text, reply, actions, chat_log)
+
+
+# ============================================================== VOICE
+# Free and offline: faster-whisper (speech to text) + the built-in Windows voice (text to speech).
+# Say "Avengers, <command>". Risky actions still ask y/N on the KEYBOARD, never by voice.
+WHISPER_MODEL = os.environ.get("AVENGERS_WHISPER", "small.en")
+SAMPLE_RATE = 16000
+BLOCK_SECONDS = 0.1
+_whisper = None
+
+WAKE_STRONG = {"avengers", "avenger", "avenges", "avangers", "avanger", "evengers", "evangers",
+               "avengerz", "vengers", "avendgers", "evan", "evans", "avengerss", "avengers'"}
+WAKE_WEAK = {"even", "ivan", "evans'", "heavengers", "he"}  # only accepted after hey / hi / ok
+GREETINGS = {"hey", "hi", "hello", "ok", "okay", "yo"}
+WHISPER_HINT = ("Avengers, open notepad. Avengers, how much RAM am I using? Avengers, list my tasks. "
+                "Avengers, organize my downloads. Avengers, research Python. Avengers, stop listening.")
+
+
+FILLERS = {"yeah", "yes", "so", "please", "um", "uh", "well", "and", "now", "then", "alright"}
+
+
+def parse_wake(transcript: str):
+    """Return the command after the wake word, '' if only the wake word was said, None if no wake word.
+    Whisper often mishears 'Avengers' (Evan, Even, Avenger...), so the match is fuzzy, and a few
+    filler words before it (Yeah, Hey, OK...) are allowed."""
+    import difflib
+    words = transcript.strip().split()
+    i, greeted = 0, False
+    while i < len(words) and i < 3:
+        w = re.sub(r"\W", "", words[i]).lower()
+        if w in GREETINGS:
+            greeted = True
+        elif w not in FILLERS:
+            break
+        i += 1
+    if i >= len(words):
+        return None
+    first = re.sub(r"[^\w']", "", words[i]).lower()
+    ok = first in WAKE_STRONG or (greeted and first in WAKE_WEAK)
+    if not ok and len(first) >= 5:
+        ok = difflib.SequenceMatcher(None, first, "avengers").ratio() >= 0.75
+    if not ok:
+        return None
+    return " ".join(words[i + 1:]).strip(" .,!?;:-")
+
+
+STOP_ANY = re.compile(r"\b(stop (?:the )?listening|stop voice|exit voice|go to sleep|goodbye|good bye|that'?s all|that is all)\b", re.I)
+STOP_RE = re.compile(r"^\W*(stop listening|stop voice|exit voice|go to sleep|goodbye|good bye)\W*$", re.I)
+NOISE_PHRASES = {"", "you", "thank you", "thanks", "thanks for watching", "bye", "okay", "ok", "hmm", "uh", "um"}
+
+
+def record_utterance(read_block, max_seconds=15.0, wait_seconds=None, noise_level=None):
+    """Collect one spoken phrase. read_block() returns one block of mono float32 audio (a numpy array).
+    Returns a float32 array, or None if nothing was said. Pure logic, so it can be tested without a mic."""
+    import numpy as np
+    thr = max(0.02, (noise_level or 0.004) * 4.5)
+    pre, chunks = [], []
+    speaking, silent_blocks, started = False, 0, time.time()
+    end_silence = int(0.9 / BLOCK_SECONDS)
+    while True:
+        block = read_block()
+        level = float(np.sqrt(np.mean(np.square(block)))) if len(block) else 0.0
+        if not speaking:
+            pre = (pre + [block])[-3:]  # keep a little audio from before the voice started
+            if level > thr:
+                speaking, chunks, silent_blocks = True, list(pre), 0
+            elif wait_seconds and time.time() - started > wait_seconds:
+                return None
+            continue
+        chunks.append(block)
+        silent_blocks = 0 if level > thr else silent_blocks + 1
+        if silent_blocks >= end_silence or len(chunks) * BLOCK_SECONDS >= max_seconds:
+            break
+    audio = np.concatenate(chunks)
+    return audio if len(audio) / SAMPLE_RATE >= 0.4 else None
+
+
+def _load_whisper():
+    global _whisper
+    if _whisper is None:
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError:
+            raise RuntimeError("Voice packages missing. Run:  pip install faster-whisper sounddevice numpy")
+        print(paint(f"  Loading speech model '{WHISPER_MODEL}' (first run downloads about 150 MB)...", "90"))
+        _whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=4)
+    return _whisper
+
+
+def transcribe(audio) -> str:
+    segments, _info = _load_whisper().transcribe(
+        audio, language="en", beam_size=3, vad_filter=False, condition_on_previous_text=False,
+        initial_prompt=WHISPER_HINT, temperature=0.0)
+    parts = []
+    for seg in segments:
+        if getattr(seg, "no_speech_prob", 0) > 0.6 and getattr(seg, "avg_logprob", 0) < -0.7:
+            continue  # probably noise
+        if getattr(seg, "compression_ratio", 0) > 2.4:
+            continue  # repeated-word hallucination such as "Gold. Gold. Gold."
+        parts.append(seg.text.strip())
+    return " ".join(parts).strip()
+
+def _open_mic():
+    try:
+        import sounddevice as sd
+    except ImportError:
+        raise RuntimeError("Voice packages missing. Run:  pip install faster-whisper sounddevice numpy")
+    stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+                            blocksize=int(SAMPLE_RATE * BLOCK_SECONDS))
+    stream.start()
+
+    def read_block():
+        data, _overflow = stream.read(int(SAMPLE_RATE * BLOCK_SECONDS))
+        return data[:, 0].copy()
+    return stream, read_block
+
+
+def _flush(stream):
+    """Throw away audio that piled up while the agent was speaking, so it never hears itself."""
+    try:
+        n = stream.read_available
+        if n:
+            stream.read(n)
+    except Exception:
+        pass
+
+
+def _say(text):
+    try:
+        speak(text)
+    except Exception:
+        pass
+
+
+def _calibrate(read_block):
+    import numpy as np
+    levels = [float(np.sqrt(np.mean(np.square(read_block())))) for _ in range(12)]
+    return sorted(levels)[len(levels) // 2]
+
+
+def mictest():
+    print("\nMic test: say a short sentence after the beep (waits up to 8 seconds)...")
+    stream, read_block = _open_mic()
+    try:
+        noise = _calibrate(read_block)
+        print(f"  Background level: {noise:.4f}")
+        try:
+            import winsound
+            winsound.Beep(900, 150)
+        except Exception:
+            pass
+        audio = record_utterance(read_block, wait_seconds=8, noise_level=noise)
+    finally:
+        stream.stop(); stream.close()
+    if audio is None:
+        print("  FAIL: no speech heard. Check the microphone in Windows Settings > Privacy > Microphone,")
+        print("        and that the right input device is the default.")
+        return
+    print(f"  Heard {len(audio) / SAMPLE_RATE:.1f} s of audio. Transcribing...")
+    print(f"  Transcript: {transcribe(audio)!r}")
+
+
+def talk_loop(chat_log, forced=None):
+    """Push-to-talk: press Enter, speak one command, check the text, press Enter to run it.
+    No wake word, so it ignores room noise and is the most reliable voice mode."""
+    global VOICE_ON
+    stream, read_block = _open_mic()
+    saved_voice, VOICE_ON = VOICE_ON, True
+    try:
+        _load_whisper()
+        noise = _calibrate(read_block)
+        print(paint("\n  Push-to-talk. Press Enter, then speak your command.  Type q + Enter to leave.", "92"))
+        while True:
+            key = input(paint("\n  [Enter = speak, q = quit] ", "1;97")).strip().lower()
+            if key in ("q", "quit", "exit"):
+                break
+            try:
+                import winsound
+                winsound.Beep(900, 120)
+            except Exception:
+                pass
+            print(paint("  Listening...", "92"))
+            audio = record_utterance(read_block, wait_seconds=8, noise_level=noise)
+            if audio is None:
+                print(paint("  Heard nothing. Try again, a little closer and louder.", "93"))
+                continue
+            heard = transcribe(audio)
+            command = parse_wake(heard)
+            if command is not None:      # allow "Avengers, open notepad" too
+                heard = command
+            if not heard:
+                print(paint("  Heard nothing clear. Try again.", "93"))
+                continue
+            print(paint(f"  Heard: {heard}", "1;97"))
+            fix = input("  Press Enter to run it, type corrected text to run that instead, or n to cancel: ").strip()
+            if fix.lower() in ("n", "no", "cancel"):
+                continue
+            run_request(fix or heard, chat_log, forced)
+            _flush(stream)
+            noise = _calibrate(read_block)
+    except KeyboardInterrupt:
+        print("\n  Push-to-talk off.")
+    finally:
+        VOICE_ON = saved_voice
+        stream.stop(); stream.close()
+
+
+def run_request(text, chat_log, forced=None):
+    """Route and answer one request (shared by typing and voice)."""
+    try:
+        if not forced:
+            calls = fast_command(text)
+            if calls:
+                run_fast(calls, text, chat_log)
+                return
+        if forced:
+            label, how = forced, "forced"
+        else:
+            label, how = route(text)
+        respond(label, how, text, chat_log)
+    except requests.exceptions.ConnectionError:
+        print("ERROR: cannot reach Ollama. Is it running?  (try: ollama serve)")
+    except requests.exceptions.Timeout:
+        print("ERROR: the model took too long to answer. Try again, or close heavy apps to free RAM.")
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+    if len(chat_log) > 10:
+        del chat_log[:-10]
+
+
+def listen_loop(chat_log, forced=None):
+    """Hands-free mode. Say 'Avengers, <command>'. Say 'Avengers, stop listening' or press Ctrl+C to leave."""
+    global VOICE_ON
+    stream, read_block = _open_mic()
+    saved_voice, VOICE_ON = VOICE_ON, True
+    try:
+        _load_whisper()
+        noise = _calibrate(read_block)
+        print(paint("\n  Listening. Say: \"Avengers, <command>\".  Say \"Avengers, stop listening\" or press Ctrl+C to stop.", "92"))
+        print(paint("  Risky actions still ask you y/N on the keyboard.", "90"))
+        print(paint("  After a command you stay awake for 30 seconds: no need to repeat \"Avengers\".", "90"))
+        awake_until = 0.0
+        _say("Voice mode on. Say Avengers, then your command.")
+        _flush(stream)
+        while True:
+            audio = record_utterance(read_block, noise_level=noise)
+            if audio is None:
+                continue
+            heard = transcribe(audio)
+            if heard.lower().strip(" .,!?") in NOISE_PHRASES:
+                continue
+            if STOP_ANY.search(heard) and len(heard.split()) <= 8:
+                print("  Voice mode off (you said the stop phrase).")
+                _say("Voice mode off.")
+                break
+            command = parse_wake(heard)
+            if command is None and time.time() < awake_until:
+                follow = heard.strip(" .,!?")   # follow-up while still awake
+                if len(follow.split()) >= 2 and (fast_command(follow) or route_by_rules(follow)):
+                    command = follow
+                else:
+                    print(paint(f"  (ignored, not a command) {heard[:100]}", "90"))
+                    continue
+            if command is None:
+                print(paint(f"  (ignored, no wake word) {heard[:100]}", "90"))
+                continue
+            if not command:
+                print(paint("  Yes?", "92"))
+                _say("Yes?")
+                _flush(stream)
+                audio = record_utterance(read_block, wait_seconds=8, noise_level=noise)
+                command = transcribe(audio) if audio is not None else ""
+                if not command:
+                    print(paint("  (heard nothing)", "90"))
+                    continue
+            command = command.strip()
+            if STOP_RE.match(command):
+                print("  Voice mode off (you said the stop phrase).")
+                break
+            print(paint(f"\n  Heard: {command}", "1;97"))
+            run_request(command, chat_log, forced)
+            _flush(stream)
+            noise = _calibrate(read_block)  # re-measure after speaking
+            awake_until = time.time() + 30
+            print(paint("  (awake for 30 s)", "90"))
+    except KeyboardInterrupt:
+        print("\n  Voice mode off (Ctrl+C received).")
+    finally:
+        VOICE_ON = saved_voice
+        stream.stop(); stream.close()
 
 
 # ---------------------------------------------------------- self test
@@ -951,6 +1417,44 @@ def selftest():
     check("organiser: preview, apply, undo (temp folder)", organiser_cycle, ok=lambda r: r is True)
     check("organiser refuses your whole user folder", lambda: organize_preview("~"),
           ok=lambda r: str(r).startswith("ERROR: PermissionError"))
+    # Voice logic (no microphone needed)
+    def wake_cases():
+        want = {"Avengers, open notepad": "open notepad", "Hey Avengers list my tasks.": "list my tasks",
+                "avenger what time is it": "what time is it", "Avengers": "", "open notepad": None,
+                "the avengers movie was great": None, "Evan just open notepad.": "just open notepad",
+                "Hey Evan, tell me how much RAM I used.": "tell me how much RAM I used",
+                "Even that's open notepad.": None, "I live in Arisandari.": None,
+                "Hey even open notepad": "open notepad", "Yeah, Avengers.": "",
+                "Yeah Avengers open notepad": "open notepad"}
+        bad = {k: parse_wake(k) for k, v in want.items() if parse_wake(k) != v}
+        return bad or True
+    check("voice: wake word parsing", wake_cases, ok=lambda r: r is True)
+
+    def segmenter():
+        import numpy as np
+        n = int(SAMPLE_RATE * BLOCK_SECONDS)
+        quiet, loud = np.zeros(n, dtype="float32"), np.full(n, 0.2, dtype="float32")
+        seq = iter([quiet] * 5 + [loud] * 10 + [quiet] * 15)
+        audio = record_utterance(lambda: next(seq), noise_level=0.004)
+        return audio is not None and 1.0 <= len(audio) / SAMPLE_RATE <= 2.5 or "ERROR: segmentation failed"
+    check("voice: speech segmentation", segmenter, ok=lambda r: r is True)
+    def fast_cases():
+        want = {
+            "open notepad": [("HULK", "open_app", {"name": "notepad"})],
+            "Please, type Avengers.": [("HULK", "type_text", {"text": "Avengers", "window_title": "Notepad"})],
+            "First open notepad and type hello avengers in the notepad": [
+                ("HULK", "open_app", {"name": "notepad"}),
+                ("HULK", "type_text", {"text": "hello avengers", "window_title": "Notepad"})],
+            "what time is it": [("SPIDER_MAN", "get_time", {})],
+            "how much RAM am I using": [("SPIDER_MAN", "system_info", {})],
+            "list my tasks": [("CAPTAIN", "list_tasks", {})],
+            "add a task send the report due Friday": [("CAPTAIN", "add_task", {"text": "send the report", "due": "Friday"})],
+            "type five types of Avengers in the notepad": [("CLARIFY", "", {})],
+            "research the best free llms": None,
+        }
+        bad = {k: fast_command(k) for k, v in want.items() if fast_command(k) != v}
+        return bad or True
+    check("fast commands (no model needed)", fast_cases, ok=lambda r: r is True)
     # Safety rules
     check("blocked PowerShell pattern is refused", lambda: run_powershell("Remove-Item C:\\x -Recurse"),
           ok=lambda r: str(r).startswith("BLOCKED"))
@@ -981,6 +1485,9 @@ HELP = """Commands:
   /organize [folder]  preview, then (after you say y) sort a folder into Documents, Images, ...
                    default folder is Downloads. Moves only, never deletes.
   /undo            put back the files from the last /organize
+  /talk            push-to-talk (most reliable): Enter, speak, check the text, Enter to run
+  /listen          hands-free voice mode: say "Avengers, <command>" (offline, Faster-Whisper)
+  /mictest         record 5 seconds and show what the microphone heard
   /selftest        check every part of the system
   /reset           clear conversation memory
   exit             quit"""
@@ -1015,6 +1522,11 @@ def main():
     print("  Specialists: " + ", ".join(s["title"] for k, s in SPECIALISTS.items() if k != "CHAT") + "  (chat mode for talk)")
     startup_check()
     chat_log, forced = [], None
+    if "--listen" in sys.argv:
+        try:
+            listen_loop(chat_log, forced)
+        except Exception as e:
+            print(f"ERROR: {type(e).__name__}: {e}")
 
     while True:
         try:
@@ -1064,6 +1576,24 @@ def main():
             except Exception as e:
                 print(f"ERROR: {type(e).__name__}: {e}")
             continue
+        if low == "/talk":
+            try:
+                talk_loop(chat_log, forced)
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+            continue
+        if low == "/listen":
+            try:
+                listen_loop(chat_log, forced)
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+            continue
+        if low == "/mictest":
+            try:
+                mictest()
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+            continue
         if low == "/selftest":
             selftest()
             continue
@@ -1075,20 +1605,7 @@ def main():
             print("  Unknown command. Type /help.")
             continue
 
-        try:
-            if forced:
-                label, how = forced, "forced"
-            else:
-                label, how = route(text)
-            respond(label, how, text, chat_log)
-        except requests.exceptions.ConnectionError:
-            print("ERROR: cannot reach Ollama. Is it running?  (try: ollama serve)")
-        except requests.exceptions.Timeout:
-            print("ERROR: the model took too long to answer. Try again, or close heavy apps to free RAM.")
-        except Exception as e:
-            print(f"ERROR: {type(e).__name__}: {e}")
-        if len(chat_log) > 10:
-            del chat_log[:-10]
+        run_request(text, chat_log, forced)
 
 
 if __name__ == "__main__":
