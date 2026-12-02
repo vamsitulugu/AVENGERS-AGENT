@@ -1,5 +1,5 @@
 """
-AVENGERS Core v0.4  -  router + five specialist agents (free, local, Ollama)
+AVENGERS Core v0.5  -  router + five specialist agents (free, local, Ollama)
 
 Run:    python avengers_core.py
 Model:  set AVENGERS_MODEL to change it (default: qwen-ufo)
@@ -10,7 +10,7 @@ How a request flows
   3. The specialist can use ONLY its own tools. Risky tools ask you y/N first.
   4. You get a short answer plus a list of what REALLY ran, written by code, not by the model.
 
-Commands:  /help  /tools  /agent NAME  /auto  /voice on|off  /selftest  /reset  exit
+Commands:  /help  /tools  /agent NAME  /auto  /voice on|off  /organize [folder]  /undo  /selftest  /reset  exit
 """
 import ctypes
 import datetime
@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 import requests
 
-VERSION = "0.4.2"
+VERSION = "0.5.0"
 OLLAMA_CHAT = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/chat")
 OLLAMA_BASE = OLLAMA_CHAT.rsplit("/api/", 1)[0]
 MODEL = os.environ.get("AVENGERS_MODEL", "qwen-ufo")
@@ -193,6 +193,172 @@ def run_powershell(command: str) -> str:
     )
     out = (r.stdout + ("\n" + r.stderr if r.stderr else "")).strip()
     return out[:3000] or "(no output)"
+
+
+# ---- Iron Man: file organiser (preview -> apply with permission -> undo). Never deletes.
+ORG_CATEGORIES = {
+    "Documents": {".pdf", ".doc", ".docx", ".txt", ".rtf", ".odt", ".ppt", ".pptx", ".xls", ".xlsx", ".csv", ".md", ".epub"},
+    "Images": {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".heic", ".tiff", ".ico"},
+    "Videos": {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".webm", ".flv"},
+    "Audio": {".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"},
+    "Archives": {".zip", ".rar", ".7z", ".tar", ".gz", ".iso"},
+    "Installers": {".exe", ".msi", ".apk", ".dmg"},
+    "Code": {".py", ".js", ".ts", ".html", ".css", ".json", ".ipynb", ".java", ".cpp", ".c", ".glb", ".blend", ".yaml", ".yml"},
+}
+ORG_SKIP_EXT = {".crdownload", ".tmp", ".part", ".partial", ".lnk", ".ini", ".sys"}
+ORG_MAX_MOVES = 1000
+ORG_RECENT_SECONDS = 600  # files changed in the last 10 minutes may still be downloading
+ORG_UNDO_FILE = "organize_undo.json"
+
+
+def _org_folder(folder: str) -> Path:
+    p = safe_path(folder or "Downloads")
+    if p == HOME:
+        raise PermissionError("Refusing to organise your whole user folder. Pick a subfolder such as Downloads.")
+    if not p.is_dir():
+        raise NotADirectoryError(f"not a folder: {p}")
+    if p.parent == HOME and p.name.lower() in {"appdata", "avengers", "avengers_data"}:
+        raise PermissionError(f"Refusing to organise {p.name}.")
+    for marker in (".git", "package.json", "requirements.txt", "pyproject.toml", ".venv"):
+        if (p / marker).exists():
+            raise PermissionError(f"{p} looks like a project folder ({marker} found). Not organising it.")
+    return p
+
+
+def _org_category(path: Path):
+    ext = path.suffix.lower()
+    for cat, exts in ORG_CATEGORIES.items():
+        if ext in exts:
+            return cat
+    return None
+
+
+def _org_unique(dest: Path) -> Path:
+    if not dest.exists():
+        return dest
+    n = 1
+    while True:
+        cand = dest.with_name(f"{dest.stem} ({n}){dest.suffix}")
+        if not cand.exists():
+            return cand
+        n += 1
+
+
+def _org_plan(folder: str):
+    """Work out what would move. Moves nothing. Returns (folder, moves, skipped_counts)."""
+    p = _org_folder(folder)
+    moves, skipped = [], {"unknown type": 0, "recent or partial": 0, "hidden or system": 0}
+    now = time.time()
+    for item in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+        if not item.is_file() or item.is_symlink():
+            continue
+        if item.name.startswith((".", "~$")) or item.name.lower() in {"desktop.ini", "thumbs.db"}:
+            skipped["hidden or system"] += 1
+            continue
+        if item.suffix.lower() in ORG_SKIP_EXT or now - item.stat().st_mtime < ORG_RECENT_SECONDS:
+            skipped["recent or partial"] += 1
+            continue
+        cat = _org_category(item)
+        if not cat:
+            skipped["unknown type"] += 1
+            continue
+        moves.append((item, p / cat / item.name, cat))
+    return p, moves, skipped
+
+
+def _org_summary(p, moves, skipped):
+    counts = {}
+    for _src, _dst, cat in moves:
+        counts[cat] = counts.get(cat, 0) + 1
+    lines = [f"Folder: {p}", f"{len(moves)} files would move:"]
+    lines += [f"  {cat}: {n}" for cat, n in sorted(counts.items(), key=lambda kv: -kv[1])]
+    left = ", ".join(f"{n} {why}" for why, n in skipped.items() if n)
+    lines.append("Left in place: " + (left or "nothing"))
+    lines.append("Subfolders are never touched. Nothing is deleted.")
+    return "\n".join(lines)
+
+
+def organize_preview(folder: str = "Downloads") -> str:
+    """Show what organising would do. Moves nothing."""
+    p, moves, skipped = _org_plan(folder)
+    if not moves:
+        return _org_summary(p, moves, skipped) + "\nNothing to organise."
+    sample = [f"  {src.name}  ->  {cat}/" for src, _d, cat in moves[:8]]
+    return _org_summary(p, moves, skipped) + "\nExamples:\n" + "\n".join(sample) + \
+        ("\n  ..." if len(moves) > 8 else "") + "\nPREVIEW ONLY: nothing was moved."
+
+
+def organize_apply(folder: str = "Downloads") -> str:
+    """Move files into category subfolders after the user says yes. Records an undo log."""
+    p, moves, skipped = _org_plan(folder)
+    if not moves:
+        return _org_summary(p, moves, skipped) + "\nNothing to organise."
+    if len(moves) > ORG_MAX_MOVES:
+        return f"ERROR: {len(moves)} files is more than the safety limit of {ORG_MAX_MOVES}. Organise a smaller folder."
+    if not confirm("Organise files (move only, no deletes, undo available):\n" + _org_summary(p, moves, skipped)):
+        return "DENIED by user. Nothing was moved."
+    done, failed, created = [], 0, []
+    for src, dst, _cat in moves:
+        try:
+            if not dst.parent.exists():
+                dst.parent.mkdir()
+                created.append(str(dst.parent))
+            final = _org_unique(dst)
+            src.rename(final)
+            done.append([str(src), str(final)])
+        except Exception as e:
+            failed += 1
+            log(f"organize move failed {src.name}: {e}")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    undo_path = DATA_DIR / ORG_UNDO_FILE
+    try:
+        history = json.loads(undo_path.read_text(encoding="utf-8"))
+    except Exception:
+        history = []
+    history.append({"when": f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}", "folder": str(p),
+                    "moves": done, "created": created})
+    undo_path.write_text(json.dumps(history[-10:], indent=1), encoding="utf-8")
+    msg = f"Moved {len(done)} files in {p}."
+    if failed:
+        msg += f" {failed} could not be moved (in use or locked); they were left where they were."
+    return msg + " Say /undo to put them back."
+
+
+def organize_undo() -> str:
+    """Put back the files moved by the last organise run."""
+    undo_path = DATA_DIR / ORG_UNDO_FILE
+    try:
+        history = json.loads(undo_path.read_text(encoding="utf-8"))
+    except Exception:
+        return "ERROR: no organise history to undo."
+    if not history:
+        return "ERROR: no organise history to undo."
+    run = history[-1]
+    if not confirm(f"Undo the organise run from {run['when']}: move {len(run['moves'])} files back into {run['folder']}"):
+        return "DENIED by user. Nothing was changed."
+    restored, skipped = 0, 0
+    for src_s, dst_s in run["moves"]:
+        src, dst = Path(src_s), Path(dst_s)
+        try:
+            safe_path(str(src)); safe_path(str(dst))
+            if dst.exists() and not src.exists():
+                dst.rename(src)
+                restored += 1
+            else:
+                skipped += 1
+        except Exception:
+            skipped += 1
+    for d in run.get("created", []):
+        try:
+            Path(d).rmdir()  # only succeeds if empty
+        except Exception:
+            pass
+    history.pop()
+    undo_path.write_text(json.dumps(history, indent=1), encoding="utf-8")
+    msg = f"Restored {restored} files."
+    if skipped:
+        msg += f" {skipped} skipped (already moved, renamed or the original name is taken)."
+    return msg
 
 
 # ---- Iron Man: files
@@ -473,6 +639,9 @@ TOOLS = {
     "read_file": (read_file, _tool("read_file", "Read a text file inside the user's home folder.", {"path": S}, ["path"])),
     "write_file": (write_file, _tool("write_file", "Create or overwrite a text file. Asks the user first.", {"path": S, "content": S}, ["path", "content"])),
     "find_files": (find_files, _tool("find_files", "Find files or folders by part of their name inside the user's home folder. Optional folder, e.g. 'Downloads'.", {"pattern": S, "folder": S}, ["pattern"])),
+    "organize_preview": (organize_preview, _tool("organize_preview", "Preview how a folder (default Downloads) would be sorted into Documents, Images, Videos, Audio, Archives, Installers, Code. Moves nothing. Always call this before organize_apply.", {"folder": S}, [])),
+    "organize_apply": (organize_apply, _tool("organize_apply", "Sort the files of a folder (default Downloads) into category subfolders. Asks the user first. Never deletes.", {"folder": S}, [])),
+    "organize_undo": (organize_undo, _tool("organize_undo", "Undo the last organise run by moving the files back. Asks the user first.", {}, [])),
     "web_search": (web_search, _tool("web_search", "Search the web and return the top results (title, link, snippet).", {"query": S}, ["query"])),
     "fetch_page": (fetch_page, _tool("fetch_page", "Download a web page and return its readable text.", {"url": S}, ["url"])),
     "research": (research, _tool("research", "Search the web AND read the top pages. Use this first for any web question.", {"query": S}, ["query"])),
@@ -490,15 +659,15 @@ TOOLS = {
 }
 
 # Tools whose output is shown to you exactly as returned (the model cannot reword or invent it).
-DISPLAY_TOOLS = {"list_tasks", "list_dir", "find_files", "read_notes", "get_time",
+DISPLAY_TOOLS = {"organize_preview", "list_tasks", "list_dir", "find_files", "read_notes", "get_time",
                  "system_info", "list_windows", "clipboard_get"}
 
 # ------------------------------------------------------ the specialists
 SPECIALISTS = {
     "IRON_MAN": {
         "title": "Iron Man", "color": "91", "aliases": ("iron", "ironman", "iron_man"),
-        "role": "You are Iron Man, the engineering specialist. You work with files, folders, code and PowerShell inside the user's home folder. If a path is unclear, use find_files first.",
-        "tools": ["list_dir", "read_file", "write_file", "find_files", "open_path", "run_powershell"],
+        "role": "You are Iron Man, the engineering specialist. You work with files, folders, code and PowerShell inside the user's home folder. If a path is unclear, use find_files first. To tidy a folder, call organize_preview first, then organize_apply only if the user wants it.",
+        "tools": ["list_dir", "read_file", "write_file", "find_files", "open_path", "organize_preview", "organize_apply", "organize_undo", "run_powershell"],
     },
     "CAPTAIN": {
         "title": "Captain America", "color": "94", "aliases": ("captain", "cap", "america"),
@@ -541,6 +710,8 @@ def build_prompt(label):
 
 # --------------------------------------------------------------- router
 ROUTE_RULES = [
+    ("IRON_MAN", r"\b(organi[sz]e|tidy|declutter|clean ?up|sort)\b.*\b(downloads?|folders?|files?|desktop|documents)\b"),
+    ("IRON_MAN", r"\bundo\b.*\b(organi[sz]\w*|move\w*|sort\w*)\b"),
     ("BLACK_WIDOW", r"\b(research|look ?up|wikipedia|google|news|search (the )?(web|online|internet))\b"),
     ("BLACK_WIDOW", r"\blatest\b(?!.*\b(files?|folders?|downloads?)\b)"),
     ("BLACK_WIDOW", r"^\s*search\b(?!.*\bfiles?\b)"),
@@ -565,7 +736,7 @@ def route_by_rules(text):
 def route_with_model(text):
     prompt = (
         "Classify the user's request into exactly one label.\n"
-        "IRON_MAN = files, folders, code, PowerShell\n"
+        "IRON_MAN = files, folders, organising or tidying folders, code, PowerShell\n"
         "CAPTAIN = tasks, notes, plans\n"
         "SPIDER_MAN = clipboard, speaking, notifications, system status, time\n"
         "HULK = open or close apps, type into windows, open links\n"
@@ -743,6 +914,43 @@ def selftest():
         return "selftest task" in listed and done.startswith("Marked") or "ERROR: task cycle failed"
     check("tasks: add, list, complete", task_cycle, ok=lambda r: r is True)
 
+    # Organiser (uses a throwaway folder inside avengers_data, never your real files)
+    def organiser_cycle():
+        global confirm
+        real_confirm = confirm
+        base = DATA_DIR / "selftest_org"
+        try:
+            if base.exists():
+                import shutil
+                shutil.rmtree(base)
+            base.mkdir(parents=True)
+            old = time.time() - 3600
+            for name in ("a.pdf", "b.png", "c.zip", "d.unknownext"):
+                f = base / name
+                f.write_text("x")
+                os.utime(f, (old, old))
+            (base / "sub").mkdir()
+            prev = organize_preview(str(base))
+            if "3 files would move" not in prev or (base / "a.pdf").exists() is False:
+                return f"ERROR: preview wrong: {prev[:100]}"
+            confirm = lambda m: True
+            out = organize_apply(str(base))
+            if not (base / "Documents" / "a.pdf").exists() or not (base / "d.unknownext").exists():
+                return f"ERROR: apply wrong: {out}"
+            out = organize_undo()
+            if not (base / "a.pdf").exists() or (base / "Documents").exists():
+                return f"ERROR: undo wrong: {out}"
+            return True
+        finally:
+            confirm = real_confirm
+            try:
+                import shutil
+                shutil.rmtree(base)
+            except Exception:
+                pass
+    check("organiser: preview, apply, undo (temp folder)", organiser_cycle, ok=lambda r: r is True)
+    check("organiser refuses your whole user folder", lambda: organize_preview("~"),
+          ok=lambda r: str(r).startswith("ERROR: PermissionError"))
     # Safety rules
     check("blocked PowerShell pattern is refused", lambda: run_powershell("Remove-Item C:\\x -Recurse"),
           ok=lambda r: str(r).startswith("BLOCKED"))
@@ -770,6 +978,9 @@ HELP = """Commands:
   /agent NAME      force one specialist: iron, captain, spider, hulk, widow, chat
   /auto            go back to automatic routing
   /voice on|off    speak replies aloud (built-in Windows voice)
+  /organize [folder]  preview, then (after you say y) sort a folder into Documents, Images, ...
+                   default folder is Downloads. Moves only, never deletes.
+  /undo            put back the files from the last /organize
   /selftest        check every part of the system
   /reset           clear conversation memory
   exit             quit"""
@@ -837,6 +1048,21 @@ def main():
         if low.startswith("/voice"):
             VOICE_ON = low.endswith("on")
             print(f"  Voice replies: {'on' if VOICE_ON else 'off'}")
+            continue
+        if low.startswith("/organize") or low.startswith("/organise"):
+            folder = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else "Downloads"
+            try:
+                print(organize_preview(folder))
+                if "PREVIEW ONLY" in organize_preview(folder):
+                    print(organize_apply(folder))
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+            continue
+        if low == "/undo":
+            try:
+                print(organize_undo())
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
             continue
         if low == "/selftest":
             selftest()
