@@ -1,0 +1,113 @@
+import * as THREE from '../vendor/three.module.js';
+import { GLTFLoader } from '../vendor/GLTFLoader.js';
+import { DRACOLoader } from '../vendor/DRACOLoader.js';
+import { MeshoptDecoder } from '../vendor/meshopt_decoder.module.js';
+import { IDS, AGENT_META, IDLE_COLOR, stationView } from './livestate.js';
+import { CORE_POS } from './command.js';
+// The five character avatars (.glb files in 5_characters-Avatars/, served read-only at /avatars/ by avengers_lab.py).
+// Each model is auto-scaled to a real-world height, stood on the floor at its workstation anchor, and shown idle facing the core;
+// when its agent is chosen / working it turns to its console and its floor ring lights up in the agent colour.
+// Tuning without editing code: open the lab with ?yaw=ironman:180,hulk:90 (turn a model) and/or ?h=hulk:2.8 (height in metres).
+const CONFIG = {
+  ironman: { match: /iron/i, height: 1.85, yaw: 0 },
+  captain: { match: /captain|america/i, height: 1.88, yaw: 0 },
+  spiderman: { match: /spider/i, height: 1.75, yaw: 0 },
+  hulk: { match: /hulk/i, height: 2.6, yaw: 0 },
+  blackwidow: { match: /widow|natasha/i, height: 1.68, yaw: 0 },
+};
+const TEX_MAX = 1024, SHADOW_TRIS = 150000;  // laptop-GPU budget: textures capped at 1024 px, only light models cast shadows
+const param = (name) => Object.fromEntries((new URLSearchParams(location.search).get(name) || '').split(',').filter(Boolean).map((p) => p.split(':')));
+const MAPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'bumpMap', 'lightMap'];
+
+function shrink(tex) {  // 4K textures x 5 characters would not fit a 6 GB laptop GPU comfortably
+  const im = tex && tex.image; if (!im || !im.width || tex.userData.shrunk) return; tex.userData.shrunk = true;
+  const big = Math.max(im.width, im.height); if (big <= TEX_MAX) return;
+  const k = TEX_MAX / big, c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, c.width, c.height);
+  tex.image = c; tex.needsUpdate = true; if (im.close) im.close();
+}
+function makeEnv(renderer) {  // tiny studio-style reflection map in the lab's colours, so metal (Iron Man) is not black
+  const sc = new THREE.Scene(); sc.background = new THREE.Color(0x05080c);
+  const panel = (hex, k, w, h, x, y, z) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(k), side: THREE.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); sc.add(m); };
+  panel(0xdff6ff, 5, 16, 3, 0, 9, 0); panel(0x2fd6ff, 3, 3, 9, -9, 3, 0); panel(0x2fd6ff, 3, 3, 9, 9, 3, 0); panel(0xdff6ff, 1.5, 12, 4, 0, 2, 10); panel(0xff3b3b, 1.5, 8, 1.2, 0, 1, -10);
+  const pm = new THREE.PMREMGenerator(renderer), env = pm.fromScene(sc, 0.03).texture; pm.dispose(); return env;
+}
+function prepare(root, env, stats) {
+  let tris = 0; const seen = new Set();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    o.raycast = () => {};  // dense meshes must never be ray-tested (hover/click uses a cheap hit proxy instead)
+    if (o.isSkinnedMesh) o.frustumCulled = false;
+    const g = o.geometry; tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
+    for (const m of [].concat(o.material)) {
+      if (seen.has(m)) continue; seen.add(m);
+      for (const k of MAPS) if (m[k]) { shrink(m[k]); m[k].anisotropy = 4; }
+      if (m.isMeshStandardMaterial) { m.envMap = env; m.envMapIntensity = 0.9; }
+    }
+  });
+  stats.tris = Math.round(tris); root.traverse((o) => { if (o.isMesh) o.castShadow = tris < SHADOW_TRIS; });
+}
+function normalise(holder, root, height) {
+  root.updateMatrixWorld(true); const box = new THREE.Box3().setFromObject(root), v = new THREE.Vector3(); box.getSize(v);
+  root.scale.multiplyScalar(height / (v.y || 1)); root.updateMatrixWorld(true);
+  box.setFromObject(root); box.getCenter(v); root.position.x -= v.x; root.position.z -= v.z; root.position.y -= box.min.y;
+}
+const turn = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
+
+export function createAvatars({ renderer, lab, stations, live }) {
+  const anchors = stations.userData.anchors, by = {}, stats = {}, yawOv = param('yaw'), hOv = param('h');
+  const note = document.createElement('div');
+  note.style.cssText = 'position:fixed;right:14px;bottom:14px;font:11px Consolas,monospace;letter-spacing:.08em;color:#5d7486;transition:opacity 1s;pointer-events:none;text-align:right;max-width:46vw';
+  document.body.appendChild(note);
+  const say = (t, ms) => { note.style.opacity = 1; note.textContent = t; if (ms) setTimeout(() => { note.style.opacity = 0; }, ms); };
+  const env = makeEnv(renderer);
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setDRACOLoader(new DRACOLoader().setDecoderPath('vendor/draco/'));
+  lab.updateMatrixWorld(true);
+
+  function place(id, gltf) {
+    const cfg = CONFIG[id], root = gltf.scene, holder = new THREE.Group(), pivot = new THREE.Group(); holder.name = 'avatar_' + id;
+    const st = {}; prepare(root, env, st);
+    normalise(holder, root, parseFloat(hOv[id]) || cfg.height);
+    pivot.add(root); pivot.rotation.y = THREE.MathUtils.degToRad(parseFloat(yawOv[id]) || cfg.yaw); holder.add(pivot);
+    const anchor = anchors[id], ring = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.74, 48), new THREE.MeshBasicMaterial({ color: IDLE_COLOR, transparent: true, opacity: 0.7, toneMapped: false, depthWrite: false }));
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; anchor.add(ring);
+    const hit = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, parseFloat(hOv[id]) || cfg.height, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = (parseFloat(hOv[id]) || cfg.height) / 2; anchor.add(hit);
+    anchor.add(holder); anchor.updateWorldMatrix(true, false);
+    const c = anchor.worldToLocal(CORE_POS.clone()), toCore = Math.atan2(c.x, c.z);
+    let mixer = null; const clips = gltf.animations || [];
+    if (clips.length) {
+      const clip = clips.find((a) => /idle|stand|breath/i.test(a.name)) || (clips.length === 1 ? clips[0] : null);
+      if (clip) { mixer = new THREE.AnimationMixer(root); mixer.clipAction(clip).play(); }
+      console.info(`[avatar ${id}] animations: ${clips.map((a) => a.name).join(', ')}${clip ? ' (playing ' + clip.name + ')' : ' (none played)'}`);
+    }
+    by[id] = { id, holder, pivot, root, ring, mixer, toCore, yaw: toCore, baseScaleY: root.scale.y, stats: st };
+    stats[id] = st; console.info(`[avatar ${id}] ${st.tris.toLocaleString()} triangles`);
+  }
+
+  const ready = (async () => {
+    let files = []; try { files = (await (await fetch('/avatars/index.json', { cache: 'no-store' })).json()).files || []; } catch (e) { /* server without avatars */ }
+    if (!files.length) { say('NO AVATAR FILES FOUND (5_characters-Avatars/*.glb)', 6000); return; }
+    let n = 0;
+    for (const id of IDS) {
+      const f = files.find((x) => CONFIG[id].match.test(x)); if (!f) { console.warn(`[avatar ${id}] no .glb name matches`); continue; }
+      try {
+        say(`LOADING AVATARS ${n + 1}/${IDS.length}  ${AGENT_META[id].name}`);
+        place(id, await loader.loadAsync('/avatars/' + encodeURIComponent(f), (e) => { if (e.total) say(`LOADING AVATARS ${n + 1}/${IDS.length}  ${AGENT_META[id].name}  ${Math.round((100 * e.loaded) / e.total)}%`); }));
+        n++;
+      } catch (e) { console.error(`[avatar ${id}] failed to load ${f}:`, e); say(`AVATAR FAILED: ${AGENT_META[id].name} - ${String(e.message || e).slice(0, 90)}`); await new Promise((r) => setTimeout(r, 2500)); }
+    }
+    say(`AVATARS ${n}/${IDS.length} READY`, 3500);
+  })();
+
+  return {
+    by, stats, ready,
+    update(dt, t) {
+      for (const id in by) {
+        const a = by[id], v = live.online ? stationView(live.state, id) : { level: 0, color: IDLE_COLOR };
+        a.yaw += turn(a.yaw, v.level ? 0 : a.toCore) * Math.min(1, dt * 3); a.holder.rotation.y = a.yaw;
+        if (a.mixer) a.mixer.update(dt); else a.root.scale.y = a.baseScaleY * (1 + 0.005 * Math.sin(t * 1.6 + a.toCore));  // gentle breathing when the model has no idle clip
+        a.ring.material.color.setHex(v.level ? v.color : IDLE_COLOR); a.ring.material.opacity = v.level ? 0.55 + 0.4 * Math.sin(t * (v.level === 2 ? 8 : 4)) : 0.6;
+      }
+    },
+  };
+}

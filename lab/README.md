@@ -30,3 +30,11 @@ The lab steps quality down automatically if the frame rate stays below 40 FPS; o
 
 ## Tests
 `python -m unittest tests.test_avengers_lab_bridge`
+
+## Character avatars (Phase 2)
+Put the five `.glb` files in `5_characters-Avatars/` (repo root). `avengers_lab.py` serves that folder read-only at `/avatars/`; files are matched by name (iron, captain/america, spider, hulk, widow/natasha), so the exact file names do not matter.
+Each model is scaled to a real height, stood on the floor at its workstation and shown idle facing the core; when its agent is chosen or working it turns to its console and its floor ring lights up in the agent colour. If the model has an idle/stand/breathing animation it plays; otherwise it breathes slightly. Click an avatar to fly to its station.
+Laptop budget: textures are capped at 1024 px, only models under 150k triangles cast shadows, models are loaded one after another with a progress note, and the console prints each model's triangle count.
+Tuning without code: `http://127.0.0.1:8765/?yaw=ironman:180,hulk:90` turns a model that faces the wrong way, `?h=hulk:2.8` sets a height in metres (ids: ironman, captain, spiderman, hulk, blackwidow). Defaults live in `CONFIG` in `lab/js/avatars.js`.
+The models are third-party Marvel assets: keep them out of the public repo (`5_characters-Avatars/` is in `.gitignore`).
+`window.AvengersLab.avatars.by.<id>` exposes `holder`, `root` and `mixer` for the later animation and speech phases.

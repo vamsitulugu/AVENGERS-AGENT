@@ -13,11 +13,14 @@ import socketserver
 import subprocess
 import sys
 import threading
+import urllib.parse
 import webbrowser
 
 from lab_bridge import LabState
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab")
+# Character models (.glb) live outside lab/ and are served read-only under /avatars/. Override with AVENGERS_AVATAR_DIR.
+AVATAR_DIR = os.path.abspath(os.environ.get("AVENGERS_AVATAR_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "5_characters-Avatars"))
 PORT = int(os.environ.get("AVENGERS_LAB_PORT", "8765"))
 
 
@@ -26,7 +29,8 @@ HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
-    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".mjs": "text/javascript"}
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".mjs": "text/javascript",
+                      ".glb": "model/gltf-binary", ".wasm": "application/wasm"}
 
     def __init__(self, *a, **k):
         super().__init__(*a, directory=ROOT, **k)
@@ -42,7 +46,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def translate_path(self, path):
+        p = path.split("?")[0].split("#")[0]
+        if p.startswith("/avatars/"):  # only a plain *.glb name inside AVATAR_DIR, nothing else
+            name = os.path.basename(urllib.parse.unquote(p[len("/avatars/"):]))
+            full = os.path.join(AVATAR_DIR, name)
+            return full if name.lower().endswith(".glb") and os.path.isfile(full) else os.path.join(ROOT, "__missing__")
+        return super().translate_path(path)
+
     def do_GET(self):
+        if self.path.split("?")[0] == "/avatars/index.json":
+            files = sorted(f for f in os.listdir(AVATAR_DIR) if f.lower().endswith(".glb")) if os.path.isdir(AVATAR_DIR) else []
+            return self._reply(200, json.dumps({"files": files}).encode())
         if self.path.split("?")[0] == "/api/state":
             if self.headers.get("Host") not in HOSTS:  # blocks DNS-rebinding style reads
                 return self._reply(403)

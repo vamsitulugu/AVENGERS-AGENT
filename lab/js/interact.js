@@ -7,7 +7,8 @@ export function createInteract({ canvas, view, stations, command }) {
   const up = new THREE.Vector3(0, 1, 0);
   for (const s of stations.children) {  // a view in front of each station, named st_<id>
     const f = new THREE.Vector3(0, 0, 1).applyAxisAngle(up, s.rotation.y), p = s.position;
-    VIEWS['st_' + s.name.slice(8)] = [[p.x + f.x * 8.5, 3.6, p.z + f.z * 8.5], [p.x - f.x * 0.3, 2.3, p.z - f.z * 0.3]];
+    const r = new THREE.Vector3(f.z, 0, -f.x);  // 3/4 view from the station's right, so the character and the console are both visible
+    VIEWS['st_' + s.name.slice(8)] = [[p.x + f.x * 7.2 + r.x * 3, 3.1, p.z + f.z * 7.2 + r.z * 3], [p.x + f.x * 0.8, 1.9, p.z + f.z * 0.8]];
   }
   const ray = new THREE.Raycaster(), v = new THREE.Vector2(); let down = null;
   const pick = (e) => {
