@@ -16,8 +16,12 @@ which exposes them at `GET /api/state`. The lab polls that every 0.6 s and shows
 If the desktop window is not running the lab simply shows STANDBY / LINK OFFLINE. `avengers_core.py` is not modified.
 Only the local desktop window can post events (loopback only, Host checked, requests with a browser `Origin` are refused).
 
+## In-world live displays and extras (new)
+* The centre back-wall screen is now the **AVENGERS CORE board** (all five agents, plan steps and progress, last events) and each workstation's curved monitor is that agent's **console**. Same `/api/state` data, redrawn only when it changes.
+* Four **research / analysis consoles** with a computing cabinet and a holographic data panel fill the southern half of the hall.
+
 ## Controls
-Drag = rotate, wheel = zoom, right-drag = pan, **1-4** = shots, **R** = reset, **H** = HUD, **Q** = cycle quality.
+Drag = rotate, wheel = zoom, right-drag = pan, **W/A/S/D or arrows** = walk, **click a workstation or the platform** = fly there, **5-9** = the five workstations, **1-4** = shots, **R** = reset, **H** = HUD, **Q** = cycle quality.
 The lab steps quality down automatically if the frame rate stays below 40 FPS; open `http://127.0.0.1:8765/?q=3` to force a level (0 best, 4 lowest).
 
 ## For later phases

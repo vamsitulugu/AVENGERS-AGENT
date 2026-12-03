@@ -18,5 +18,5 @@ export function createCamera(renderer) {
     ctl.target.clamp(lim.min, lim.max); cam.position.clamp(lim.min, lim.max); ctl.update();
   };
   ctl.addEventListener('start', () => { tween = null; });
-  set('wide'); return { cam, ctl, go, set, update };
+  set('wide'); return { cam, ctl, go, set, update, stop: () => { tween = null; } };
 }
