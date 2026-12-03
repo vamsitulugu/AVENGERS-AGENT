@@ -27,10 +27,10 @@ function drawStation(g, w, h, t, state, online, id) {
   g.fillStyle = col; g.globalAlpha = 0.5; g.fillRect(34, 398, w - 68, 2); g.globalAlpha = 1;
   if (!own.length) { g.fillStyle = DIM; g.fillText('no activity yet', 34, 438); } own.forEach((l, i) => { g.fillStyle = i === own.length - 1 ? TXT : DIM; g.fillText(fit(g, `${l.kind} ${l.detail || ''}`, w - 68), 34, 434 + i * 30); });
 }
-function drawCentre(g, w, h, t, state, online) {
+function drawCentre(g, w, h, t, state, online, done) {
   const cv = coreView(state, online), col = hex(cv.color); glass(g, w, h, col); g.textBaseline = 'alphabetic';
   g.font = 'bold 40px Consolas,monospace'; g.fillStyle = '#2fd6ff'; g.fillText('AVENGERS CORE // TASK CONTROL', 40, 70);
-  g.font = 'bold 28px Consolas,monospace'; g.textAlign = 'right'; g.fillStyle = online ? '#3fb950' : '#f85149'; g.fillText(online ? 'AGENTS LINKED' : 'LINK OFFLINE', w - 40, 68); g.textAlign = 'left';
+  g.font = 'bold 28px Consolas,monospace'; g.textAlign = 'right'; g.fillStyle = done ? '#3fb950' : online ? '#3fb950' : '#f85149'; g.fillText(done ? 'TASK COMPLETE' : online ? 'AGENTS LINKED' : 'LINK OFFLINE', w - 40, 68); g.textAlign = 'left';
   g.fillStyle = '#2fd6ff'; g.globalAlpha = 0.5; g.fillRect(40, 92, w - 80, 2); g.globalAlpha = 1;
   IDS.forEach((id, i) => {
     const v = online ? stationView(state, id) : { name: AGENT_META[id].name, status: 'OFFLINE', detail: '', color: 0x884444, level: 0 }, y = 140 + i * 74, c = hex(AGENT_META[id].color), on = v.level > 0;
@@ -60,6 +60,7 @@ function panel(w, h, cw, ch, draw) {
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
   mesh.renderOrder = 5; return { mesh, g: c.getContext('2d'), tex, cw, ch, draw };
 }
+let holdState = null;
 export function createHolos({ lab, live, command }) {
   const list = [];
   for (const id of IDS) {  // in front of each workstation: the character stands in front of it, back to the room
@@ -67,10 +68,13 @@ export function createHolos({ lab, live, command }) {
     const p = panel(5.4, 2.8, 1024, 531, (g, w, h, t, s, on) => drawStation(g, w, h, t, s, on, id)); p.mesh.position.set(0, 2.4, 0.9); p.mesh.rotation.x = -0.1; st.add(p.mesh);
     const l = new THREE.PointLight(AGENT_META[id].color, 14, 8, 1.6); l.position.set(0, 3, 1.6); st.add(l); list.push(p);
   }
-  const big = panel(11.5, 5.9, 1280, 657, (g, w, h, t, s, on) => drawCentre(g, w, h, t, s, on)); big.mesh.position.set(0, 4.45, 3.5); big.mesh.rotation.x = -0.07; command.add(big.mesh); list.push(big);
-  let state = live.state, online = live.online, dirty = true, acc = 9; live.onChange((s, o) => { state = s; online = o; dirty = true; });
+  const big = panel(11.5, 5.9, 1280, 657, (g, w, h, t, s, on) => drawCentre(g, w, h, t, s, on, s === holdState)); big.mesh.position.set(0, 4.45, 3.5); big.mesh.rotation.x = -0.07; command.add(big.mesh); list.push(big);
+  let state = live.state, online = live.online, dirty = true, acc = 9, last = null, lastAt = 0, wasHold = false;
+  live.onChange((s, o) => { state = s; online = o; dirty = true; if (o && s.active) { last = s; lastAt = performance.now(); } });
+  const holding = () => online && !state.active && last && performance.now() - lastAt < 7000;
   return { update(dt, t) {
+    const hd = holding(); if (hd !== wasHold) { wasHold = hd; dirty = true; } holdState = hd ? last : null;
     acc += dt; const busy = online && state.active; if (acc < (busy ? 0.25 : 0.5) || (!dirty && !busy)) return; acc = 0; dirty = false;
-    for (const p of list) { p.draw(p.g, p.cw, p.ch, t, state, online); p.tex.needsUpdate = true; }
+    for (const p of list) { p.draw(p.g, p.cw, p.ch, t, p === list[list.length - 1] && holdState ? holdState : state, online, p); p.tex.needsUpdate = true; }
   } };
 }

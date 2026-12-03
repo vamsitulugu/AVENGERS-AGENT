@@ -66,6 +66,7 @@ class SpecGlossPlugin {
   }
 }
 
+const HOLD = 7, hold = { id: null, last: 0, arrived: 0, clk: 0 };
 const turn = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
 export function createAvatars({ renderer, lab, stations, live }) {
@@ -122,10 +123,16 @@ by[id] = { id, holder, pivot, root, ring, mixer, toCore, stand, work, cl, center
   return {
     by, stats, ready,
     update(dt, t) {
-      const act = live.online ? IDS.find((i) => AGENT_META[i].label === live.state.active && stationView(live.state, i).level > 0) : null;  // the assigned agent walks to the centre
+      const T = (hold.clk += dt);  // simulated seconds, so the hold lasts the same however slow the frame rate is
+      const cur = live.online ? IDS.find((i) => AGENT_META[i].label === live.state.active && stationView(live.state, i).level > 0) || null : null;  // the assigned agent walks to the centre
+      // Latch: quick tasks (e.g. "open notepad") finish in under a second, so the agent stays on the centre stage until HOLD seconds after arriving / after the last activity.
+      if (cur) { if (hold.id !== cur) { hold.id = cur; hold.arrived = 0; } hold.last = T; }
+      else if (hold.id && hold.arrived && T - Math.max(hold.last, hold.arrived) > HOLD) hold.id = null;
+      const act = hold.id;
       for (const id in by) {
         const a = by[id], v = live.online ? stationView(live.state, id) : { level: 0, color: IDLE_COLOR }, goal = id === act ? 1 : 0, d = goal - a.p;
-        const moving = Math.abs(d) > 1e-4; if (moving) a.p += Math.sign(d) * Math.min(Math.abs(d), (dt * 6.5) / (a.cl.length() || 1));
+        const moving = Math.abs(d) > 1e-4; if (moving) a.p += Math.sign(d) * Math.min(Math.abs(d), (dt * 11) / (a.cl.length() || 1));
+        if (id === act && a.p >= 1 && !hold.arrived) hold.arrived = T;
         const e = a.p * a.p * (3 - 2 * a.p); a.holder.position.copy(a.cl).multiplyScalar(e); a.holder.position.y += moving ? 0.1 * Math.abs(Math.sin(t * 9)) : 0;
         const want = moving ? Math.atan2(goal ? a.cl.x : -a.cl.x, goal ? a.cl.z : -a.cl.z) : a.p > 0.999 ? a.centerYaw : v.level ? a.work : a.stand;
         a.yaw += turn(a.yaw, want) * Math.min(1, dt * (moving ? 8 : 3)); a.holder.rotation.y = a.yaw;

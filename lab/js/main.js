@@ -1,18 +1,18 @@
 import * as THREE from '../vendor/three.module.js';
 import { buildArchitecture, buildWallDisplays } from './architecture.js';
-import { buildWorkstations } from './workstations.js?v=5';
+import { buildWorkstations } from './workstations.js?v=6';
 import { buildResearch } from './research.js';
 import { createBoards } from './boards.js';
-import { createInteract, STATION_KEYS } from './interact.js?v=5';
+import { createInteract, STATION_KEYS } from './interact.js?v=6';
 import { buildRacks, updateRacks } from './racks.js';
-import { buildCommand, updateCommand } from './command.js?v=5';
+import { buildCommand, updateCommand } from './command.js?v=6';
 import { buildLighting } from './lighting.js';
 import { createCamera, VIEWS } from './camera.js';
 import { updateScreens } from './screens.js';
 import { createLive } from './live.js';
-import { createAvatars } from './avatars.js?v=5';
+import { createAvatars } from './avatars.js?v=6';
 import { createQuality } from './quality.js';
-import { createHolos } from './holo.js?v=5';
+import { createHolos } from './holo.js?v=6';
 import { AGENT_META, IDS } from './livestate.js';
 try {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -37,7 +37,7 @@ try {
   live.onChange((st, on) => {
     const id = on ? IDS.find((i) => AGENT_META[i].label === st.active) : null;
     if (id && id !== lastId) { flip = !flip; VIEWS.task = flip ? [[3.8, 3.5, 12.5], [0, 2.9, -1.1]] : [[12, 3.6, 3.5], [0, 2.9, -1.1]]; clearTimeout(idleT); auto = true; view.go('task', 2.4); }
-    else if (!id && lastId && auto) { clearTimeout(idleT); idleT = setTimeout(() => { if (auto) { view.go('wide', 2.4); auto = false; } }, 5000); }
+    else if (!id && lastId && auto) { clearTimeout(idleT); idleT = setTimeout(() => { if (auto) { view.go('wide', 2.4); auto = false; } }, 9500); }
     lastId = id;
   });
   const boards = createBoards({ lab, live }), interact = createInteract({ canvas: renderer.domElement, view, stations, command });
