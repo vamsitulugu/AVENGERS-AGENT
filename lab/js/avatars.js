@@ -8,12 +8,12 @@ import { CORE_POS } from './command.js';
 // Each model is auto-scaled to a real-world height, stood on the floor at its workstation anchor, and shown idle facing the core;
 // when its agent is chosen / working it turns to its console and its floor ring lights up in the agent colour.
 // Tuning without editing code: open the lab with ?yaw=ironman:180,hulk:90 (turn a model) and/or ?h=hulk:2.8 (height in metres).
-const CONFIG = {
-  ironman: { match: /iron/i, height: 1.85, yaw: 0 },
-  captain: { match: /captain|america/i, height: 1.88, yaw: 0 },
-  spiderman: { match: /spider/i, height: 1.75, yaw: 0 },
-  hulk: { match: /hulk/i, height: 2.6, yaw: 0 },
-  blackwidow: { match: /widow|natasha/i, height: 1.68, yaw: 0 },
+const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so the characters read clearly from the wide shot
+  ironman: { match: /iron/i, height: 3.2, yaw: 0 },
+  captain: { match: /captain|america/i, height: 3.3, yaw: 0, hide: /thor|hammer|mjolnir/i },  // the supplied file also contains Thor's hammer
+  spiderman: { match: /spider/i, height: 3.0, yaw: 0 },
+  hulk: { match: /hulk/i, height: 4.4, yaw: 0 },
+  blackwidow: { match: /widow|natasha/i, height: 3.0, yaw: 0 },
 };
 const TEX_MAX = 1024, SHADOW_TRIS = 150000;  // laptop-GPU budget: textures capped at 1024 px, only light models cast shadows
 const param = (name) => Object.fromEntries((new URLSearchParams(location.search).get(name) || '').split(',').filter(Boolean).map((p) => p.split(':')));
@@ -42,7 +42,7 @@ function prepare(root, env, stats) {
     for (const m of [].concat(o.material)) {
       if (seen.has(m)) continue; seen.add(m);
       for (const k of MAPS) if (m[k]) { shrink(m[k]); m[k].anisotropy = 4; }
-      if (m.isMeshStandardMaterial) { m.envMap = env; m.envMapIntensity = 0.9; }
+      if (m.isMeshStandardMaterial) { m.envMap = env; m.envMapIntensity = 1.6; if (m.metalness > 0.6) m.metalness = 0.6; }
     }
   });
   stats.tris = Math.round(tris); root.traverse((o) => { if (o.isMesh) o.castShadow = tris < SHADOW_TRIS; });
@@ -51,6 +51,19 @@ function normalise(holder, root, height) {
   root.updateMatrixWorld(true); const box = new THREE.Box3().setFromObject(root), v = new THREE.Vector3(); box.getSize(v);
   root.scale.multiplyScalar(height / (v.y || 1)); root.updateMatrixWorld(true);
   box.setFromObject(root); box.getCenter(v); root.position.x -= v.x; root.position.z -= v.z; root.position.y -= box.min.y;
+}
+
+// three r160 dropped KHR_materials_pbrSpecularGlossiness, so such files (the Captain America model) lost every texture and rendered pale grey.
+// This loader plugin converts those materials to MeshStandardMaterial: diffuse texture -> map, glossiness -> roughness, non-metal.
+class SpecGlossPlugin {
+  constructor(parser) { this.parser = parser; this.name = 'KHR_materials_pbrSpecularGlossiness'; }
+  getMaterialType(i) { const e = this.parser.json.materials[i].extensions; return e && e[this.name] ? THREE.MeshStandardMaterial : null; }
+  extendMaterialParams(i, params) {
+    const e = (this.parser.json.materials[i].extensions || {})[this.name]; if (!e) return Promise.resolve();
+    const d = e.diffuseFactor || [1, 1, 1, 1]; params.color = new THREE.Color().setRGB(d[0], d[1], d[2], THREE.LinearSRGBColorSpace); params.opacity = d[3];
+    params.roughness = Math.min(1, Math.max(0.55, 1 - (e.glossinessFactor ?? 0.2) * 0.6)); params.metalness = 0.05;
+    return e.diffuseTexture ? this.parser.assignTexture(params, 'map', e.diffuseTexture, THREE.SRGBColorSpace).then(() => {}) : Promise.resolve();
+  }
 }
 const turn = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
@@ -61,17 +74,20 @@ export function createAvatars({ renderer, lab, stations, live }) {
   document.body.appendChild(note);
   const say = (t, ms) => { note.style.opacity = 1; note.textContent = t; if (ms) setTimeout(() => { note.style.opacity = 0; }, ms); };
   const env = makeEnv(renderer);
-  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setDRACOLoader(new DRACOLoader().setDecoderPath('vendor/draco/'));
+  const loader = new GLTFLoader().register((p) => new SpecGlossPlugin(p)).setMeshoptDecoder(MeshoptDecoder).setDRACOLoader(new DRACOLoader().setDecoderPath('vendor/draco/'));
   lab.updateMatrixWorld(true);
 
   function place(id, gltf) {
     const cfg = CONFIG[id], root = gltf.scene, holder = new THREE.Group(), pivot = new THREE.Group(); holder.name = 'avatar_' + id;
+    if (cfg.hide) root.traverse((o) => { if (cfg.hide.test(o.name) || (o.material && cfg.hide.test([].concat(o.material).map((m) => m.name).join()))) o.userData.kill = true; });
+    const dead = []; root.traverse((o) => { if (o.userData.kill) dead.push(o); }); dead.forEach((o) => o.parent && o.parent.remove(o));
     const st = {}; prepare(root, env, st);
     normalise(holder, root, parseFloat(hOv[id]) || cfg.height);
     pivot.add(root); pivot.rotation.y = THREE.MathUtils.degToRad(parseFloat(yawOv[id]) || cfg.yaw); holder.add(pivot);
-    const anchor = anchors[id], ring = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.74, 48), new THREE.MeshBasicMaterial({ color: IDLE_COLOR, transparent: true, opacity: 0.7, toneMapped: false, depthWrite: false }));
+    const anchor = anchors[id], ring = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.3, 64), new THREE.MeshBasicMaterial({ color: IDLE_COLOR, transparent: true, opacity: 0.7, toneMapped: false, depthWrite: false }));
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; anchor.add(ring);
-    const hit = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, parseFloat(hOv[id]) || cfg.height, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = (parseFloat(hOv[id]) || cfg.height) / 2; anchor.add(hit);
+    const hit = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, parseFloat(hOv[id]) || cfg.height, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = (parseFloat(hOv[id]) || cfg.height) / 2; anchor.add(hit);
+    const key = new THREE.PointLight(0xcfeeff, 60, 11, 1.5); key.position.set(0, (parseFloat(hOv[id]) || cfg.height) * 0.9, 2.2); anchor.add(key);  // soft front light so dark suits stay readable
     anchor.add(holder); anchor.updateWorldMatrix(true, false);
     const c = anchor.worldToLocal(CORE_POS.clone()), toCore = Math.atan2(c.x, c.z);
     let mixer = null; const clips = gltf.animations || [];
@@ -85,8 +101,13 @@ export function createAvatars({ renderer, lab, stations, live }) {
   }
 
   const ready = (async () => {
-    let files = []; try { files = (await (await fetch('/avatars/index.json', { cache: 'no-store' })).json()).files || []; } catch (e) { /* server without avatars */ }
-    if (!files.length) { say('NO AVATAR FILES FOUND (5_characters-Avatars/*.glb)', 6000); return; }
+    let files = [], dir = '';
+    try {
+      const r = await fetch('/avatars/index.json', { cache: 'no-store' });
+      if (!r.ok) { say('AVATARS NEED A NEWER LAB SERVER: CLOSE THE OLD ONE AND START THE LAB AGAIN', 20000); return; }
+      const j = await r.json(); files = j.files || []; dir = j.dir || '';
+    } catch (e) { say('COULD NOT READ THE AVATAR LIST FROM THE LAB SERVER', 12000); return; }
+    if (!files.length) { say(`NO .GLB FILES FOUND IN ${dir || '5_characters-Avatars'}`, 20000); return; }
     let n = 0;
     for (const id of IDS) {
       const f = files.find((x) => CONFIG[id].match.test(x)); if (!f) { console.warn(`[avatar ${id}] no .glb name matches`); continue; }
