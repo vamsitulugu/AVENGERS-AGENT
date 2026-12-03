@@ -97,7 +97,7 @@ export function createAvatars({ renderer, lab, stations, live }) {
       if (clip) { mixer = new THREE.AnimationMixer(root); mixer.clipAction(clip).play(); }
       console.info(`[avatar ${id}] animations: ${clips.map((a) => a.name).join(', ')}${clip ? ' (playing ' + clip.name + ')' : ' (none played)'}`);
     }
-    const side = Math.sign(Math.round(c.x * 10) / 10) || (id === 'spiderman' ? -1 : 1), stand = Math.atan2(0.6 * side, -1), work = Math.atan2(0.15 * side, -1);  // behind the glass facing the room: 3/4 when idle, squared up when working
+    const side = Math.sign(Math.round(c.x * 10) / 10) || (id === 'spiderman' ? -1 : 1), stand = Math.atan2(0.3 * side, 1), work = Math.atan2(0.1 * side, 1);  // idle/working at the station: back to the room, facing their own holographic monitor
     const cl = anchor.worldToLocal(CORE_POS.clone().add(new THREE.Vector3(0, 0.37, 0.9))), q = new THREE.Quaternion(); anchor.getWorldQuaternion(q);
     const centerYaw = -new THREE.Euler().setFromQuaternion(q, 'YXZ').y;  // world yaw 0 = facing the room / the big glass monitor
 by[id] = { id, holder, pivot, root, ring, mixer, toCore, stand, work, cl, centerYaw, p: 0, yaw: stand, baseScaleY: root.scale.y, stats: st };

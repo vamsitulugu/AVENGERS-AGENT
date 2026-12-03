@@ -62,10 +62,10 @@ function panel(w, h, cw, ch, draw) {
 }
 export function createHolos({ lab, live, command }) {
   const list = [];
-  for (const id of IDS) {  // in front of each workstation: the character stands behind the glass
+  for (const id of IDS) {  // in front of each workstation: the character stands in front of it, back to the room
     const st = lab.getObjectByName('station_' + id); if (!st) continue;
-    const p = panel(5.4, 2.8, 1024, 531, (g, w, h, t, s, on) => drawStation(g, w, h, t, s, on, id)); p.mesh.position.set(0, 2.4, 3.8); p.mesh.rotation.x = -0.1; st.add(p.mesh);
-    const l = new THREE.PointLight(AGENT_META[id].color, 14, 8, 1.6); l.position.set(0, 3, 3.1); st.add(l); list.push(p);
+    const p = panel(5.4, 2.8, 1024, 531, (g, w, h, t, s, on) => drawStation(g, w, h, t, s, on, id)); p.mesh.position.set(0, 2.4, 0.9); p.mesh.rotation.x = -0.1; st.add(p.mesh);
+    const l = new THREE.PointLight(AGENT_META[id].color, 14, 8, 1.6); l.position.set(0, 3, 1.6); st.add(l); list.push(p);
   }
   const big = panel(11.5, 5.9, 1280, 657, (g, w, h, t, s, on) => drawCentre(g, w, h, t, s, on)); big.mesh.position.set(0, 4.45, 3.5); big.mesh.rotation.x = -0.07; command.add(big.mesh); list.push(big);
   let state = live.state, online = live.online, dirty = true, acc = 9; live.onChange((s, o) => { state = s; online = o; dirty = true; });

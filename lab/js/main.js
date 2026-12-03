@@ -1,18 +1,18 @@
 import * as THREE from '../vendor/three.module.js';
 import { buildArchitecture, buildWallDisplays } from './architecture.js';
-import { buildWorkstations } from './workstations.js';
+import { buildWorkstations } from './workstations.js?v=5';
 import { buildResearch } from './research.js';
 import { createBoards } from './boards.js';
-import { createInteract, STATION_KEYS } from './interact.js';
+import { createInteract, STATION_KEYS } from './interact.js?v=5';
 import { buildRacks, updateRacks } from './racks.js';
-import { buildCommand, updateCommand } from './command.js';
+import { buildCommand, updateCommand } from './command.js?v=5';
 import { buildLighting } from './lighting.js';
 import { createCamera, VIEWS } from './camera.js';
 import { updateScreens } from './screens.js';
 import { createLive } from './live.js';
-import { createAvatars } from './avatars.js';
+import { createAvatars } from './avatars.js?v=5';
 import { createQuality } from './quality.js';
-import { createHolos } from './holo.js';
+import { createHolos } from './holo.js?v=5';
 import { AGENT_META, IDS } from './livestate.js';
 try {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
