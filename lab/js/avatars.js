@@ -66,27 +66,6 @@ class SpecGlossPlugin {
   }
 }
 
-// Floating holographic glass panel in the agent's colour, hovering between the character and the desk (the "Stark lab" look).
-function holoTexture(id) {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 320; const g = c.getContext('2d'), col = '#' + new THREE.Color(AGENT_META[id].color).getHexString();
-  g.fillStyle = 'rgba(255,255,255,0.07)'; g.fillRect(0, 0, 512, 320); g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 2; g.strokeRect(6, 6, 500, 308);
-  g.globalAlpha = 0.25; for (let x = 20; x < 512; x += 32) { g.beginPath(); g.moveTo(x, 8); g.lineTo(x, 312); g.stroke(); } for (let y = 20; y < 320; y += 32) { g.beginPath(); g.moveTo(8, y); g.lineTo(504, y); g.stroke(); }
-  g.globalAlpha = 1; g.font = 'bold 22px Consolas, monospace'; g.fillText(AGENT_META[id].name + ' // ONLINE', 20, 38);
-  g.globalAlpha = 0.85; g.lineWidth = 3; g.beginPath(); for (let x = 0; x <= 200; x += 4) { const y = 250 + Math.sin(x * 0.09) * 26 * Math.sin(x * 0.021 + 1); x ? g.lineTo(300 + x, y) : g.moveTo(300, y); } g.stroke();
-  g.beginPath(); g.arc(120, 170, 62, 0, 7); g.stroke(); g.beginPath(); g.arc(120, 170, 40, 0.6, 5.2); g.stroke();  // reactor / target rings
-  for (let i = 0; i < 9; i++) { g.globalAlpha = 0.9; g.fillRect(300, 70 + i * 13, 40 + ((i * 53) % 150), 6); }
-  g.globalAlpha = 0.9; for (let i = 0; i < 12; i++) g.fillRect(20 + i * 14, 300 - (20 + ((i * 37) % 60)), 9, 20 + ((i * 37) % 60));
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
-}
-function makeHolo(id, height) {
-  const w = height * 0.95, h = w * 0.625, color = AGENT_META[id].color, g = new THREE.Group(); g.name = 'holo_' + id;
-  const mat = new THREE.MeshBasicMaterial({ map: holoTexture(id), color: 0xffffff, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
-  const panel = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); g.add(panel);
-  const frame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(w, h)), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9, toneMapped: false })); g.add(frame);
-  const scan = new THREE.Mesh(new THREE.PlaneGeometry(w, h * 0.04), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })); scan.position.z = 0.01; g.add(scan);
-  const glow = new THREE.PointLight(color, 12, 6, 1.6); glow.position.z = -0.6; g.add(glow);  // lights the character's face/hands in the agent colour
-  g.userData = { mat, scan, h, glow }; return g;
-}
 const turn = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
 export function createAvatars({ renderer, lab, stations, live }) {
@@ -110,7 +89,6 @@ export function createAvatars({ renderer, lab, stations, live }) {
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; anchor.add(ring);
     const hit = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, parseFloat(hOv[id]) || cfg.height, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = (parseFloat(hOv[id]) || cfg.height) / 2; anchor.add(hit);
     const key = new THREE.PointLight(0xcfeeff, 60, 11, 1.5); key.position.set(0, (parseFloat(hOv[id]) || cfg.height) * 0.9, 2.2); anchor.add(key);  // soft front light so dark suits stay readable
-    const hh = parseFloat(hOv[id]) || cfg.height, holo = makeHolo(id, hh); holo.position.set(0, hh * 0.68, 1.1); holo.rotation.set(0.14, Math.PI, 0); anchor.add(holo);  // faces the character, tilted back like a drafting table
     anchor.add(holder); anchor.updateWorldMatrix(true, false);
     const c = anchor.worldToLocal(CORE_POS.clone()), toCore = Math.atan2(c.x, c.z);
     let mixer = null; const clips = gltf.animations || [];
@@ -119,8 +97,10 @@ export function createAvatars({ renderer, lab, stations, live }) {
       if (clip) { mixer = new THREE.AnimationMixer(root); mixer.clipAction(clip).play(); }
       console.info(`[avatar ${id}] animations: ${clips.map((a) => a.name).join(', ')}${clip ? ' (playing ' + clip.name + ')' : ' (none played)'}`);
     }
-    const side = Math.sign(Math.round(c.x * 10) / 10) || (id === 'spiderman' ? -1 : 1), stand = Math.atan2(0.75 * side, 1), work = Math.atan2(0.2 * side, 1);  // three-quarter view toward the room; squares up to the console when active
-    by[id] = { id, holder, pivot, root, ring, mixer, toCore, holo, stand, work, yaw: stand, baseScaleY: root.scale.y, stats: st };
+    const side = Math.sign(Math.round(c.x * 10) / 10) || (id === 'spiderman' ? -1 : 1), stand = Math.atan2(0.6 * side, -1), work = Math.atan2(0.15 * side, -1);  // behind the glass facing the room: 3/4 when idle, squared up when working
+    const cl = anchor.worldToLocal(CORE_POS.clone().add(new THREE.Vector3(0, 0.37, 0.9))), q = new THREE.Quaternion(); anchor.getWorldQuaternion(q);
+    const centerYaw = -new THREE.Euler().setFromQuaternion(q, 'YXZ').y;  // world yaw 0 = facing the room / the big glass monitor
+by[id] = { id, holder, pivot, root, ring, mixer, toCore, stand, work, cl, centerYaw, p: 0, yaw: stand, baseScaleY: root.scale.y, stats: st };
     stats[id] = st; console.info(`[avatar ${id}] ${st.tris.toLocaleString()} triangles`);
   }
 
@@ -142,11 +122,14 @@ export function createAvatars({ renderer, lab, stations, live }) {
   return {
     by, stats, ready,
     update(dt, t) {
+      const act = live.online ? IDS.find((i) => AGENT_META[i].label === live.state.active && stationView(live.state, i).level > 0) : null;  // the assigned agent walks to the centre
       for (const id in by) {
-        const a = by[id], v = live.online ? stationView(live.state, id) : { level: 0, color: IDLE_COLOR };
-        a.yaw += turn(a.yaw, v.level ? a.work : a.stand) * Math.min(1, dt * 3); a.holder.rotation.y = a.yaw;
-        a.pivot.rotation.x = (v.level ? 0.16 : 0.09) + 0.012 * Math.sin(t * 1.3 + a.stand);  // leaning in to the panel
-        const hu = a.holo.userData; hu.mat.opacity = v.level ? 0.9 : 0.55 + 0.08 * Math.sin(t * 2 + a.stand); hu.scan.position.y = ((t * 0.35 + a.stand) % 1 - 0.5) * hu.h; hu.glow.intensity = v.level ? 26 : 12;
+        const a = by[id], v = live.online ? stationView(live.state, id) : { level: 0, color: IDLE_COLOR }, goal = id === act ? 1 : 0, d = goal - a.p;
+        const moving = Math.abs(d) > 1e-4; if (moving) a.p += Math.sign(d) * Math.min(Math.abs(d), (dt * 6.5) / (a.cl.length() || 1));
+        const e = a.p * a.p * (3 - 2 * a.p); a.holder.position.copy(a.cl).multiplyScalar(e); a.holder.position.y += moving ? 0.1 * Math.abs(Math.sin(t * 9)) : 0;
+        const want = moving ? Math.atan2(goal ? a.cl.x : -a.cl.x, goal ? a.cl.z : -a.cl.z) : a.p > 0.999 ? a.centerYaw : v.level ? a.work : a.stand;
+        a.yaw += turn(a.yaw, want) * Math.min(1, dt * (moving ? 8 : 3)); a.holder.rotation.y = a.yaw;
+        a.pivot.rotation.x = (moving ? 0.12 : v.level ? 0.14 : 0.08) + 0.012 * Math.sin(t * 1.3 + a.stand);
         if (a.mixer) a.mixer.update(dt); else a.root.scale.y = a.baseScaleY * (1 + 0.005 * Math.sin(t * 1.6 + a.toCore));  // gentle breathing when the model has no idle clip
         a.ring.material.color.setHex(v.level ? v.color : IDLE_COLOR); a.ring.material.opacity = v.level ? 0.55 + 0.4 * Math.sin(t * (v.level === 2 ? 8 : 4)) : 0.6;
       }
