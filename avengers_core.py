@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 from pathlib import Path
@@ -100,7 +101,7 @@ def confirm(message: str) -> bool:
             return False
     if VOICE_ON:
         try:
-            speak("I need your permission. Please check the screen and answer on the keyboard.")
+            say("CHAT", "I need your permission. Please check the screen and answer on the keyboard.")
         except Exception:
             pass
     answer = input(f"\n[PERMISSION] {message}\nAllow? (y/N): ").strip().lower()
@@ -614,6 +615,22 @@ def speak(text: str) -> str:
     subprocess.run(["powershell", "-NoProfile", "-Command", script],
                    input=text[:500], text=True, timeout=90)
     return f"Spoke {min(len(text), 500)} characters."
+
+
+def say(label, text):
+    """Speak in `label`'s own voice (edge-tts); falls back to the Windows voice. Blocks until finished."""
+    try:
+        import avengers_voice
+        avengers_voice.speak_as(label, text, fallback=speak)
+    except Exception:
+        try:
+            speak(text)
+        except Exception:
+            pass
+
+
+FOLLOWUP = (None, 0.0)   # (label, time): the hero who just asked "anything else?" keeps the conversation for a while
+_ACKED = {}              # label -> True when an instant "on it" was already spoken for this task
 
 
 def notify(title: str, message: str) -> str:
@@ -1150,7 +1167,17 @@ def present(label, how, user_text, reply, actions, chat_log):
                     print("    " + line[:160])
     if VOICE_ON and reply:
         try:
-            speak(_speakable(reply))
+            import avengers_voice
+            global FOLLOWUP
+            ok = not actions or all(a[2] for a in actions)
+            if label != "CHAT" and actions:   # a hero did real work: he talks to you about it, live, and asks what next
+                line = avengers_voice.persona_line(label, user_text, _speakable(reply), ok, call_model, acked=bool(_ACKED.get(label)))
+                print(paint(f"  [{spec['title']} says] ", spec["color"]) + line)
+                FOLLOWUP = (label, time.time())
+            else:
+                line = _speakable(reply)
+            _ACKED.clear()
+            say(label, line)
         except Exception:
             pass
     chat_log.append((user_text, reply))
@@ -1164,15 +1191,19 @@ def run_fast(calls, user_text, chat_log):
         msg = "I did not catch exactly what to type. Say: type, then the exact words."
         print(paint("\n[Core] (voice rule)", "97") + "\n  " + msg)
         if VOICE_ON:
-            try:
-                speak(msg)
-            except Exception:
-                pass
+            say("CHAT", msg)
         return
     actions = []
     emit("route", label=calls[0][0])
     for label, name, args in calls:
         print(paint(f"  [{SPECIALISTS[label]['title']}] {name}({_short_args(args)})", SPECIALISTS[label]["color"]))
+        if VOICE_ON and not _ACKED.get(label):
+            try:
+                import avengers_voice
+                _ACKED[label] = True
+                threading.Thread(target=say, args=(label, avengers_voice.ack_text(label, name, args)), daemon=True).start()
+            except Exception:
+                pass
         result, ok = execute_tool(label, name, args)
         first = result.strip().splitlines()[0][:160] if result.strip() else ""
         print(f"      -> {first}")
@@ -1425,10 +1456,7 @@ def _flush(stream):
 
 
 def _say(text):
-    try:
-        speak(text)
-    except Exception:
-        pass
+    say("CHAT", text)
 
 
 def _calibrate(read_block):
@@ -1521,10 +1549,9 @@ def run_request(text, chat_log, forced=None):
                 msg = f"{spec['title']} here. What do you need?"
                 print(paint(f"\n[{spec['title']}] (you called me)", spec["color"]) + "\n  " + msg)
                 if VOICE_ON:
-                    try:
-                        speak(msg)
-                    except Exception:
-                        pass
+                    say(addr, msg)
+                global FOLLOWUP
+                FOLLOWUP = (addr, time.time())   # you called him by name: he stays on the line for your next sentence
                 time.sleep(0.8)
                 LAST_OK = True
                 emit("idle")
@@ -1544,10 +1571,19 @@ def run_request(text, chat_log, forced=None):
                         print(paint(f"  ({SPECIALISTS[addr]['title']} has no tool for that, so {SPECIALISTS[calls[0][0]]['title']} takes it.)", "90"))
                 run_fast(calls, text, chat_log)
                 return
+        fl, ft = FOLLOWUP
         if forced:
             label, how = forced, "forced"
         elif addr:
             label, how = addr, "you called this character"
+        elif fl and time.time() - ft < 120:   # the hero who just asked "what next?" gets your answer
+            label, how = fl, "answering his question"
+            if re.match(r"\s*(write|type)\b", text, re.I) and LAST_APP and "notepad" not in text.lower():
+                text = f"{text} in {LAST_APP}"
+                comp = parse_compose(text)
+                if comp:
+                    run_compose(text, comp[0], comp[1], chat_log)
+                    return
         else:
             label, how = route(text)
         emit("route", label=label)

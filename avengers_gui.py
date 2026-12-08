@@ -91,6 +91,10 @@ class App:
         tk.Checkbutton(left, text="Speak replies", variable=self.voice_var, command=self._toggle_voice,
                        bg=PANEL, fg=FG, selectcolor=CARD, activebackground=PANEL, activeforeground=FG
                        ).pack(side="bottom", anchor="w", padx=14)
+        self.talk_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(left, text="Talk mode (hands-free)", variable=self.talk_var, command=self._toggle_talk,
+                       bg=PANEL, fg=FG, selectcolor=CARD, activebackground=PANEL, activeforeground=FG
+                       ).pack(side="bottom", anchor="w", padx=14)
         self.autorun_var = tk.BooleanVar(value=False)
         tk.Checkbutton(left, text="Run mic text without checking", variable=self.autorun_var,
                        bg=PANEL, fg=MUTED, selectcolor=CARD, activebackground=PANEL, activeforeground=FG,
@@ -198,6 +202,16 @@ class App:
 
     def _toggle_voice(self):
         core.VOICE_ON = self.voice_var.get()
+
+    def _toggle_talk(self):
+        if self.talk_var.get():
+            self.voice_var.set(True)
+            core.VOICE_ON = True
+            self._write("Talk mode on: just speak. After each answer I listen again. Say 'stop listening' to end.\n", "dim")
+            if not self.busy:
+                self._mic()
+        else:
+            self._write("Talk mode off.\n", "dim")
 
     def _set_busy(self, busy):
         self.busy = busy
@@ -387,7 +401,7 @@ class App:
     def _confirm_from_worker(self, message):
         if core.VOICE_ON:
             try:
-                core.speak("I need your permission. Please check the screen.")
+                core.say("CHAT", "I need your permission. Please check the screen.")
             except Exception:
                 pass
         box, ev = {}, threading.Event()
@@ -424,10 +438,14 @@ class App:
                     self._fill(self.tasks_box, item[1])
                     self._fill(self.mem_box, item[2])
                 elif kind == "heard":
+                    if self.talk_var.get() and core.STOP_ANY.search(item[1]) and len(item[1].split()) <= 8:
+                        self.talk_var.set(False)
+                        self._write("  Talk mode off (you said the stop phrase).\n", "dim")
+                        continue
                     self.entry.delete(0, "end")
                     self.entry.insert(0, item[1])
                     self._write(f"  Heard: {item[1]}\n", "dim")
-                    if self.autorun_var.get():
+                    if self.autorun_var.get() or self.talk_var.get():
                         self.root.after(50, self._send_after_mic)
                     else:
                         self._write("  Check the text, then press Enter to run it (or edit it first).\n", "dim")
@@ -439,6 +457,8 @@ class App:
                     if self.jobs.empty():
                         self._set_busy(False)
                         self.entry.focus_set()
+                        if self.talk_var.get():   # keep the conversation going: listen again after the answer
+                            self.root.after(500, lambda: self.talk_var.get() and not self.busy and self._mic())
         except queue.Empty:
             pass
         self.root.after(50, self._poll)
