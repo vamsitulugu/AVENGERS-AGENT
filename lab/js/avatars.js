@@ -3,10 +3,9 @@ import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { DRACOLoader } from '../vendor/DRACOLoader.js';
 import { MeshoptDecoder } from '../vendor/meshopt_decoder.module.js';
 import { IDS, AGENT_META, IDLE_COLOR, stationView } from './livestate.js';
-import { CORE_POS } from './command.js';
 // The five character avatars (.glb files in 5_characters-Avatars/, served read-only at /avatars/ by avengers_lab.py).
-// Each model is auto-scaled to a real-world height, stood on the floor at its workstation anchor, and shown idle facing the core;
-// when its agent is chosen / working it turns to its console and its floor ring lights up in the agent colour.
+// Each model is auto-scaled to a heroic height and stands at its slot in the team lineup on the central platform, facing the viewer.
+// They never walk anywhere: when their agent is chosen / working their floor ring and a light beam switch on in the agent colour.
 // Tuning without editing code: open the lab with ?yaw=ironman:180,hulk:90 (turn a model) and/or ?h=hulk:2.8 (height in metres).
 const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so the characters read clearly from the wide shot
   ironman: { match: /iron/i, height: 3.2, yaw: 0 },
@@ -15,6 +14,7 @@ const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so 
   hulk: { match: /hulk/i, height: 4.4, yaw: 0 },
   blackwidow: { match: /widow|natasha/i, height: 3.0, yaw: 0 },
 };
+export const HEIGHTS = Object.fromEntries(Object.entries(CONFIG).map(([k, v]) => [k, v.height]));
 const TEX_MAX = 1024, SHADOW_TRIS = 150000;  // laptop-GPU budget: textures capped at 1024 px, only light models cast shadows
 const param = (name) => Object.fromEntries((new URLSearchParams(location.search).get(name) || '').split(',').filter(Boolean).map((p) => p.split(':')));
 const MAPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'bumpMap', 'lightMap'];
@@ -66,11 +66,10 @@ class SpecGlossPlugin {
   }
 }
 
-const HOLD = 7, hold = { id: null, last: 0, arrived: 0, clk: 0 };
 const turn = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
-export function createAvatars({ renderer, lab, stations, live }) {
-  const anchors = stations.userData.anchors, by = {}, stats = {}, yawOv = param('yaw'), hOv = param('h');
+export function createAvatars({ renderer, lab, command, live }) {
+  const anchors = command.userData.anchors, by = {}, stats = {}, yawOv = param('yaw'), hOv = param('h');
   const note = document.createElement('div');
   note.style.cssText = 'position:fixed;right:14px;bottom:14px;font:11px Consolas,monospace;letter-spacing:.08em;color:#5d7486;transition:opacity 1s;pointer-events:none;text-align:right;max-width:46vw';
   document.body.appendChild(note);
@@ -86,22 +85,21 @@ export function createAvatars({ renderer, lab, stations, live }) {
     const st = {}; prepare(root, env, st);
     normalise(holder, root, parseFloat(hOv[id]) || cfg.height);
     pivot.add(root); pivot.rotation.y = THREE.MathUtils.degToRad(parseFloat(yawOv[id]) || cfg.yaw); holder.add(pivot);
-    const anchor = anchors[id], ring = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.3, 64), new THREE.MeshBasicMaterial({ color: IDLE_COLOR, transparent: true, opacity: 0.7, toneMapped: false, depthWrite: false }));
+    const anchor = anchors[id], H = parseFloat(hOv[id]) || cfg.height, col = new THREE.Color(AGENT_META[id].color);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(1.25, 1.45, 64), new THREE.MeshBasicMaterial({ color: IDLE_COLOR, transparent: true, opacity: 0.7, toneMapped: false, depthWrite: false }));
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; anchor.add(ring);
-    const hit = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, parseFloat(hOv[id]) || cfg.height, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = (parseFloat(hOv[id]) || cfg.height) / 2; anchor.add(hit);
-    const key = new THREE.PointLight(0xcfeeff, 60, 11, 1.5); key.position.set(0, (parseFloat(hOv[id]) || cfg.height) * 0.9, 2.2); anchor.add(key);  // soft front light so dark suits stay readable
-    anchor.add(holder); anchor.updateWorldMatrix(true, false);
-    const c = anchor.worldToLocal(CORE_POS.clone()), toCore = Math.atan2(c.x, c.z);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.45, H * 1.5, 40, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    beam.position.y = H * 0.75; anchor.add(beam);  // soft light column that switches on while this agent works
+    const hit = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, H, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.name = 'hit_' + id; hit.position.y = H / 2; anchor.add(hit);
+    const key = new THREE.SpotLight(0xcfeeff, 90, 18, 0.34, 0.9, 1.4), aim = new THREE.Object3D(); key.position.set(0, H * 1.5, 5); aim.position.set(0, H * 0.5, 0); anchor.add(key, aim); key.target = aim;  // narrow front-top spotlight: dark suits stay readable, no glare on the floor
+    anchor.add(holder);
     let mixer = null; const clips = gltf.animations || [];
     if (clips.length) {
       const clip = clips.find((a) => /idle|stand|breath/i.test(a.name)) || (clips.length === 1 ? clips[0] : null);
       if (clip) { mixer = new THREE.AnimationMixer(root); mixer.clipAction(clip).play(); }
       console.info(`[avatar ${id}] animations: ${clips.map((a) => a.name).join(', ')}${clip ? ' (playing ' + clip.name + ')' : ' (none played)'}`);
     }
-    const side = Math.sign(Math.round(c.x * 10) / 10) || (id === 'spiderman' ? -1 : 1), stand = Math.atan2(0.3 * side, 1), work = Math.atan2(0.1 * side, 1);  // idle/working at the station: back to the room, facing their own holographic monitor
-    const cl = anchor.worldToLocal(CORE_POS.clone().add(new THREE.Vector3(0, 0.37, 0.9))), q = new THREE.Quaternion(); anchor.getWorldQuaternion(q);
-    const centerYaw = -new THREE.Euler().setFromQuaternion(q, 'YXZ').y;  // world yaw 0 = facing the room / the big glass monitor
-by[id] = { id, holder, pivot, root, ring, mixer, toCore, stand, work, cl, centerYaw, p: 0, yaw: stand, baseScaleY: root.scale.y, stats: st };
+    by[id] = { id, holder, pivot, root, ring, beam, mixer, lean: 0, k: 0, baseScaleY: root.scale.y, stats: st };
     stats[id] = st; console.info(`[avatar ${id}] ${st.tris.toLocaleString()} triangles`);
   }
 
@@ -123,22 +121,15 @@ by[id] = { id, holder, pivot, root, ring, mixer, toCore, stand, work, cl, center
   return {
     by, stats, ready,
     update(dt, t) {
-      const T = (hold.clk += dt);  // simulated seconds, so the hold lasts the same however slow the frame rate is
-      const cur = live.online ? IDS.find((i) => AGENT_META[i].label === live.state.active && stationView(live.state, i).level > 0) || null : null;  // the assigned agent walks to the centre
-      // Latch: quick tasks (e.g. "open notepad") finish in under a second, so the agent stays on the centre stage until HOLD seconds after arriving / after the last activity.
-      if (cur) { if (hold.id !== cur) { hold.id = cur; hold.arrived = 0; } hold.last = T; }
-      else if (hold.id && hold.arrived && T - Math.max(hold.last, hold.arrived) > HOLD) hold.id = null;
-      const act = hold.id;
+      let n = 0;
       for (const id in by) {
-        const a = by[id], v = live.online ? stationView(live.state, id) : { level: 0, color: IDLE_COLOR }, goal = id === act ? 1 : 0, d = goal - a.p;
-        const moving = Math.abs(d) > 1e-4; if (moving) a.p += Math.sign(d) * Math.min(Math.abs(d), (dt * 11) / (a.cl.length() || 1));
-        if (id === act && a.p >= 1 && !hold.arrived) hold.arrived = T;
-        const e = a.p * a.p * (3 - 2 * a.p); a.holder.position.copy(a.cl).multiplyScalar(e); a.holder.position.y += moving ? 0.1 * Math.abs(Math.sin(t * 9)) : 0;
-        const want = moving ? Math.atan2(goal ? a.cl.x : -a.cl.x, goal ? a.cl.z : -a.cl.z) : a.p > 0.999 ? a.centerYaw : v.level ? a.work : a.stand;
-        a.yaw += turn(a.yaw, want) * Math.min(1, dt * (moving ? 8 : 3)); a.holder.rotation.y = a.yaw;
-        a.pivot.rotation.x = (moving ? 0.12 : v.level ? 0.14 : 0.08) + 0.012 * Math.sin(t * 1.3 + a.stand);
-        if (a.mixer) a.mixer.update(dt); else a.root.scale.y = a.baseScaleY * (1 + 0.005 * Math.sin(t * 1.6 + a.toCore));  // gentle breathing when the model has no idle clip
+        const a = by[id], v = live.online ? stationView(live.state, id) : { level: 0, color: IDLE_COLOR }, s = n++;
+        a.k += ((v.level ? 1 : 0) - a.k) * Math.min(1, dt * 5);  // 0 = standing by, 1 = working (eased)
+        a.lean += ((v.level ? 0.07 : 0.03) - a.lean) * Math.min(1, dt * 4);
+        a.pivot.rotation.x = a.lean + 0.01 * Math.sin(t * 1.3 + s); a.holder.rotation.y = 0.04 * Math.sin(t * 0.45 + s * 1.7);  // faint idle sway
+        if (a.mixer) a.mixer.update(dt); else a.root.scale.y = a.baseScaleY * (1 + 0.005 * Math.sin(t * 1.6 + s));  // gentle breathing when the model has no idle clip
         a.ring.material.color.setHex(v.level ? v.color : IDLE_COLOR); a.ring.material.opacity = v.level ? 0.55 + 0.4 * Math.sin(t * (v.level === 2 ? 8 : 4)) : 0.6;
+        a.beam.material.opacity = a.k * (0.1 + 0.05 * Math.sin(t * 5)); a.beam.visible = a.k > 0.01;
       }
     },
   };

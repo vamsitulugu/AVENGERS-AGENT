@@ -57,7 +57,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.split("?")[0] == "/avatars/index.json":
             files = sorted(f for f in os.listdir(AVATAR_DIR) if f.lower().endswith(".glb")) if os.path.isdir(AVATAR_DIR) else []
-            return self._reply(200, json.dumps({"files": files}).encode())
+            return self._reply(200, json.dumps({"files": files, "dir": AVATAR_DIR}).encode())
         if self.path.split("?")[0] == "/api/state":
             if self.headers.get("Host") not in HOSTS:  # blocks DNS-rebinding style reads
                 return self._reply(403)

@@ -2,7 +2,7 @@ import * as THREE from '../vendor/three.module.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { ROOM } from './architecture.js';
 export const VIEWS = {  // pos / target pairs; edit here to retune shots
-  wide: [[0, 10.5, 28], [0, 2.5, -4]], command: [[0, 6, 9], [0, 2.2, -2]], racks: [[-6, 4.5, 6], [-21, 2.5, -2]], west: [[10, 5.5, 16], [-24, 6, -3]], team: [[0, 6.5, -5], [0, 2.4, -19]], task: [[3.8, 3.5, 12.5], [0, 2.9, -1.1]],
+  wide: [[0, 10.5, 28], [0, 2.5, -4]], command: [[0, 6, 9], [0, 2.2, -2]], racks: [[-6, 4.5, 6], [-21, 2.5, -2]], west: [[10, 5.5, 16], [-24, 6, -3]], team: [[0, 5.2, 12], [0, 3.2, -2]],
 };
 export function createCamera(renderer) {
   const cam = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 140);

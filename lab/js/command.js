@@ -2,8 +2,20 @@ import * as THREE from '../vendor/three.module.js';
 import { M, C } from './materials.js';
 import { screenMaterial } from './screens.js';
 export const CORE_POS = new THREE.Vector3(0, 0, -2);
+// TEAM LINEUP: the five characters stand in the middle of the platform, equally spaced, all facing the viewer; each has a live glass screen behind and above them.
+// Retune the whole formation here. Units are metres, in the platform's own frame (x = right, z = towards the viewer).
+export const TEAM = {
+  spacing: 3.6,    // distance between neighbouring characters (equal for all)
+  z: 2.0,          // how far in front of the platform centre the middle character stands
+  drop: 0.03,      // how much the two outer characters stand back (0 = straight row, higher = deeper curve)
+  audience: 30,    // everyone turns slightly towards this point in front of the lab, so they face the default camera
+  panelUp: 5.8,    // height of each glass screen above the platform
+  panelBack: 2.3,  // how far behind its character the screen floats
+  panelW: 3.0,     // screen width (keep a little below spacing so neighbours never overlap)
+};
+export const slot = (i) => { const x = (i - 2) * TEAM.spacing, z = TEAM.z - TEAM.drop * x * x; return { x, z, yaw: Math.atan2(-x, TEAM.audience - z) }; };
 // Central AVENGERS CORE: raised platform, floor rings, holographic table, ring of displays,
-// and an open ring of five pads (anchors) reserved for the future characters.
+// and the five character slots (see TEAM above).
 export function buildCommand() {
   const g = new THREE.Group(); g.name = 'command'; g.position.copy(CORE_POS); const anchors = {};
   const plat = new THREE.Mesh(new THREE.CylinderGeometry(9, 9.4, 0.35, 64), M.metal); plat.position.y = 0.175; plat.receiveShadow = plat.castShadow = true; g.add(plat);
@@ -15,11 +27,10 @@ export function buildCommand() {
   holo.add(new THREE.Mesh(new THREE.IcosahedronGeometry(1.1, 2), M.holo));
   for (const t of [0.4, -0.4]) { const r = new THREE.Mesh(new THREE.TorusGeometry(1.7, 0.015, 6, 80), M.cyanGlow); r.rotation.set(Math.PI / 2 + t, 0, t); holo.add(r); }
   const cone = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 0.4, 2.4, 40, 1, true), M.holoFill); cone.position.y = 2.2;
-  // five reserved character pads on the front arc of the platform, facing the table
+  // five character slots (anchors), equally spaced across the middle of the platform; anchor +z points at the audience
   ['ironman', 'captain', 'spiderman', 'hulk', 'blackwidow'].forEach((id, i) => {
-    const a = (i - 2) * 0.55, pad = new THREE.Object3D(); pad.name = 'coreSlot_' + id;
-    pad.position.set(Math.sin(a) * 5, 0.37, Math.cos(a) * 5); pad.rotation.y = a + Math.PI; g.add(pad); anchors[id] = pad;
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.65, 40), M.cyanGlow); ring.rotation.x = -Math.PI / 2; ring.position.copy(pad.position); ring.position.y += 0.01; g.add(ring);
+    const s = slot(i), pad = new THREE.Object3D(); pad.name = 'coreSlot_' + id;
+    pad.position.set(s.x, 0.37, s.z); pad.rotation.y = s.yaw; g.add(pad); anchors[id] = pad;
   });
   g.userData = { holo, anchors }; return g;
 }

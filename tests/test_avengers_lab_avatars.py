@@ -41,6 +41,7 @@ class AvatarRoute(unittest.TestCase):
         code, _, body = self.get("/avatars/index.json")
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(body)["files"], ["hulk.glb"])
+        self.assertEqual(json.loads(body)["dir"], self.tmp.name)
 
     def test_glb_is_served(self):
         code, ctype, body = self.get("/avatars/hulk.glb")

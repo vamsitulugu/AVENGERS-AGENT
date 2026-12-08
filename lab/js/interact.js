@@ -1,21 +1,25 @@
 import * as THREE from '../vendor/three.module.js';
-import { VIEWS } from './camera.js';
+import { VIEWS } from './camera.js?v=7';
 import { IDS } from './livestate.js';
-// Click a workstation (or the central platform) to fly there; keys 5-9 jump to the five stations; W/A/S/D (or arrows) walk the camera.
-export const STATION_KEYS = Object.fromEntries(IDS.map((id, i) => [String(5 + i), 'st_' + id]));
-export function createInteract({ canvas, view, stations, command }) {
-  const up = new THREE.Vector3(0, 1, 0);
-  for (const s of stations.children) {  // a view in front of each station, named st_<id>
-    const f = new THREE.Vector3(0, 0, 1).applyAxisAngle(up, s.rotation.y), p = s.position;
-    const r = new THREE.Vector3(f.z, 0, -f.x);  // 3/4 view from the station's right, so the character and the console are both visible
-    VIEWS['st_' + s.name.slice(8)] = [[p.x + f.x * 8.6 + r.x * 3.2, 3.0, p.z + f.z * 8.6 + r.z * 3.2], [p.x + f.x * 2.2, 2.5, p.z + f.z * 2.2]];
+// Click a character (or the platform) to fly the camera to them; keys 5-9 jump to the five characters; W/A/S/D (or arrows) walk the camera.
+// A camera view in front of every character (named st_<id>): close enough to fill the frame with them and their screen, slightly off-centre for depth.
+export function addCharacterViews(command, heights) {
+  command.updateMatrixWorld(true); const p = new THREE.Vector3(), q = new THREE.Quaternion(), f = new THREE.Vector3(), r = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  for (const id of IDS) {
+    const a = command.userData.anchors[id]; a.getWorldPosition(p); a.getWorldQuaternion(q); f.set(0, 0, 1).applyQuaternion(q); r.crossVectors(up, f);  // f = towards the audience, r = their left (screen right)
+    const H = heights[id] || 3.2, d = 6.2 + H * 0.9;  // taller characters get a bit more distance so they and their screen both fit
+    VIEWS['st_' + id] = [[p.x + f.x * d - r.x * 1, p.y + 0.8 + H * 0.85, p.z + f.z * d - r.z * 1], [p.x - f.x * 0.8, p.y + 0.55 * H + 1, p.z - f.z * 0.8]];
   }
+  VIEWS.team = [[0, 5.2, 12], [0, 3.2, -2]];
+}
+export const STATION_KEYS = Object.fromEntries(IDS.map((id, i) => [String(5 + i), 'st_' + id]));
+export function createInteract({ canvas, view, command }) {
+  const up = new THREE.Vector3(0, 1, 0);
   const ray = new THREE.Raycaster(), v = new THREE.Vector2(); let down = null;
   const pick = (e) => {
     const r = canvas.getBoundingClientRect(); v.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); ray.setFromCamera(v, view.cam);
-    const hit = ray.intersectObjects([stations, command], true)[0]; if (!hit) return null;
-    let o = hit.object; while (o && o !== command && !o.name.startsWith('station_')) o = o.parent;
-    return o === command ? 'command' : o ? 'st_' + o.name.slice(8) : null;
+    const hit = ray.intersectObject(command, true)[0]; if (!hit) return null;
+    return hit.object.name.startsWith('hit_') ? 'st_' + hit.object.name.slice(4) : 'command';
   };
   canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
   canvas.addEventListener('pointerup', (e) => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) { const k = pick(e); if (k) view.go(k); } down = null; });
