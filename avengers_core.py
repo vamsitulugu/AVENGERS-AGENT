@@ -184,7 +184,10 @@ def type_text(text: str, window_title: str) -> str:
     active = buf.value
     if any(w in active.lower() for w in TERMINAL_WORDS):
         return "ERROR: a terminal window had focus, so nothing was typed."
-    pyautogui.write(text, interval=0.02)
+    for a, b in (("\u201c", '"'), ("\u201d", '"'), ("\u2018", "'"), ("\u2019", "'"), ("\u2013", "-"), ("\u2014", "-"), ("\u2026", "...")):
+        text = text.replace(a, b)
+    text = text.encode("ascii", "ignore").decode()   # pyautogui can only type plain keyboard characters
+    pyautogui.write(text, interval=0.02 if len(text) < 200 else 0.003)   # long text types fast; newlines press Enter
     return f"Typed {len(text)} characters into '{active}'."
 
 
@@ -883,9 +886,9 @@ def route(text):
 
 
 # ----------------------------------------------------------- the model
-def call_model(messages, tools=None):
+def call_model(messages, tools=None, temp=0):
     payload = {"model": MODEL, "messages": messages, "stream": False,
-               "keep_alive": "30m", "options": {"temperature": 0}}
+               "keep_alive": "30m", "options": {"temperature": temp}}
     if tools:
         payload["tools"] = tools
     r = requests.post(OLLAMA_CHAT, json=payload, timeout=300)
@@ -1177,6 +1180,91 @@ def run_fast(calls, user_text, chat_log):
     present(main_label, "voice rule: no model needed", user_text, summarize_actions(actions), actions, chat_log)
 
 
+# ---------------------------------------------------------------- compose: "open notepad and write 50 lines about X"
+# The tiny model cannot write long text AND pick tools in one go (it used to save a stub with add_note). So: the model only
+# writes the text (in chunks of up to 10 lines), and Hulk opens Notepad and types it for real.
+_NOTEPAD_FIX = re.compile(r"\bnote\s+pad\b", re.I)
+DEFAULT_LINES = {"paragraph": 6, "essay": 15, "story": 12, "poem": 8, "summary": 6, "letter": 10, "article": 15, "speech": 12}
+
+
+def parse_compose(text):
+    """Return (n_lines, topic) when the request is 'write <lots of text> in notepad', else None."""
+    t = _NOTEPAD_FIX.sub("notepad", text)
+    if not re.search(r"\bnotepad\b", t, re.I):
+        return None
+    m = re.search(r"\b(?:write|type|compose|draft)\b(.*)$", t, re.I | re.S)
+    if not m:
+        return None
+    rest = re.sub(r"\s+(?:in|into|on)\s+(?:the\s+)?notepad\b", "", m.group(1), flags=re.I)
+    n = re.search(r"\b(\d{1,3})\s*(?:lines?|sentences?)\b", rest, re.I)
+    kind = re.search(r"\b(par\w*graphs?|essay|story|poem|summary|letter|article|speech)\b", rest, re.I)
+    if not (n or kind):
+        return None   # short exact text is handled by the normal 'type ...' rule
+    if n:
+        count = int(n.group(1))
+    else:
+        k = kind.group(1).lower()
+        count = DEFAULT_LINES["paragraph" if k.startswith("par") else k.rstrip("s") if k.rstrip("s") in DEFAULT_LINES else "paragraph"]
+    about = re.search(r"\b(?:about|on|regarding)\s+(.+?)[\s.!?]*$", rest, re.I | re.S)
+    topic = about.group(1).strip() if about else "the Avengers superhero team and what makes them strong together"
+    return max(1, min(count, 120)), topic[:200]
+
+
+def _generate_lines(topic, n):
+    lines, seen, tries = [], set(), 0
+    while len(lines) < n and tries < n // 4 + 6:
+        tries += 1
+        k = min(10, n - len(lines))
+        prev = " ".join(lines[-3:])
+        prompt = (f"Write exactly {k} new lines about: {topic}. Each line is one complete sentence of 8 to 20 words. "
+                  "Plain text only: no numbering, no bullets, no markdown, no blank lines, no introduction."
+                  + (f" Continue the text. Do not repeat or reword these earlier lines: {prev}" if prev else ""))
+        emit("thinking", label="HULK")
+        print(f"      writing... {len(lines)}/{n} lines")
+        msg = call_model([{"role": "system", "content": "You are a writing assistant. Output only the requested lines."},
+                          {"role": "user", "content": prompt}], None, temp=0.7)
+        for raw in clean(msg.get("content", "")).splitlines():
+            line = re.sub(r"^\s*(?:[-*\u2022]+|\d+[.)])\s*", "", raw).strip()
+            key = re.sub(r"\W+", " ", line.lower())
+            if len(line) < 20 or line.endswith(":") or key in seen:
+                continue
+            seen.add(key)
+            lines.append(line)
+            if len(lines) >= n:
+                break
+    return lines
+
+
+def run_compose(user_text, n, topic, chat_log):
+    global LAST_OK, LAST_TYPED
+    spec = SPECIALISTS["HULK"]
+    emit("route", label="HULK")
+    print(paint(f"  [{spec['title']}] compose({n} lines about {topic!r}) -> open Notepad and type it", spec["color"]))
+    actions = []
+    result, ok = execute_tool("HULK", "open_app", {"name": "notepad"})
+    actions.append(("open_app", {"name": "notepad"}, ok, result))
+    if ok:
+        time.sleep(1.5)
+        lines = _generate_lines(topic, n)
+        if len(lines) < max(1, n // 2):
+            actions.append(("compose", {"lines": n}, False, f"ERROR: the model only produced {len(lines)} usable lines."))
+        else:
+            body = "\n".join(lines[:n])
+            print(paint("  Typing now. Do not touch the keyboard or mouse until it finishes.", "93"))
+            args = {"text": body, "window_title": "Notepad"}
+            result, ok = execute_tool("HULK", "type_text", args)
+            actions.append(("type_text", args, ok, result))
+            if ok:
+                LAST_TYPED = body
+    LAST_OK = all(a[2] for a in actions)
+    if LAST_OK:
+        reply = f"Wrote {len(LAST_TYPED.splitlines())} lines about {topic} in Notepad."
+    else:
+        bad = next(a for a in actions if not a[2])
+        reply = f"{bad[0].replace('_', ' ')} failed. {re.sub(r'^(ERROR|DENIED|BLOCKED)\\W*', '', bad[3].splitlines()[0])[:120]}"
+    present("HULK", "compose: the model writes, Hulk types", user_text, reply, actions, chat_log)
+
+
 def respond(label, how, user_text, chat_log):
     global LAST_OK
     reply, actions = run_specialist(label, user_text, chat_log)
@@ -1394,8 +1482,13 @@ def run_request(text, chat_log, forced=None):
     global LAST_OK
     LAST_OK = False
     emit("request", label=None)
+    text = _NOTEPAD_FIX.sub("notepad", text)   # "note pad" = notepad
     try:
         if not forced:
+            comp = parse_compose(text)
+            if comp:
+                run_compose(text, comp[0], comp[1], chat_log)
+                return
             calls = fast_command(text)
             if calls:
                 run_fast(calls, text, chat_log)
