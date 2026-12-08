@@ -1261,7 +1261,8 @@ def run_compose(user_text, n, topic, chat_log):
         reply = f"Wrote {len(LAST_TYPED.splitlines())} lines about {topic} in Notepad."
     else:
         bad = next(a for a in actions if not a[2])
-        reply = f"{bad[0].replace('_', ' ')} failed. {re.sub(r'^(ERROR|DENIED|BLOCKED)\\W*', '', bad[3].splitlines()[0])[:120]}"
+        reason = re.sub(r"^(ERROR|DENIED|BLOCKED)\W*", "", bad[3].splitlines()[0])[:120]
+        reply = f"{bad[0].replace('_', ' ')} failed. {reason}"
     present("HULK", "compose: the model writes, Hulk types", user_text, reply, actions, chat_log)
 
 
