@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { VIEWS } from './camera.js?v=8';
+import { VIEWS } from './camera.js?v=10';
 import { IDS } from './livestate.js';
 // Click a character (or the platform) to fly the camera to them; keys 5-9 jump to the five characters; W/A/S/D (or arrows) walk the camera.
 // A camera view in front of every character (named st_<id>): close enough to fill the frame with them and their screen, slightly off-centre for depth.
