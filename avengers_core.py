@@ -187,7 +187,13 @@ def type_text(text: str, window_title: str) -> str:
     for a, b in (("\u201c", '"'), ("\u201d", '"'), ("\u2018", "'"), ("\u2019", "'"), ("\u2013", "-"), ("\u2014", "-"), ("\u2026", "...")):
         text = text.replace(a, b)
     text = text.encode("ascii", "ignore").decode()   # pyautogui can only type plain keyboard characters
-    pyautogui.write(text, interval=0.02 if len(text) < 200 else 0.003)   # long text types fast; newlines press Enter
+    try:
+        if len(text) >= 200:   # a mouse parked in a screen corner trips PyAutoGUI's fail-safe, so park it mid-screen first
+            w, h = pyautogui.size()
+            pyautogui.moveTo(w // 2, h // 2)
+        pyautogui.write(text, interval=0.02 if len(text) < 200 else 0.003)   # long text types fast; newlines press Enter
+    except pyautogui.FailSafeException:
+        return "ERROR: typing was stopped because the mouse reached a screen corner (PyAutoGUI fail-safe). Keep the mouse still and try again."
     return f"Typed {len(text)} characters into '{active}'."
 
 
@@ -886,9 +892,9 @@ def route(text):
 
 
 # ----------------------------------------------------------- the model
-def call_model(messages, tools=None, temp=0):
+def call_model(messages, tools=None, temp=0, opts=None):
     payload = {"model": MODEL, "messages": messages, "stream": False,
-               "keep_alive": "30m", "options": {"temperature": temp}}
+               "keep_alive": "30m", "options": {"temperature": temp, **(opts or {})}}
     if tools:
         payload["tools"] = tools
     r = requests.post(OLLAMA_CHAT, json=payload, timeout=300)
@@ -1211,18 +1217,18 @@ def parse_compose(text):
 
 
 def _generate_lines(topic, n):
-    lines, seen, tries = [], set(), 0
+    lines, seen, tries, t0 = [], set(), 0, time.time()
     while len(lines) < n and tries < n // 4 + 6:
         tries += 1
         k = min(10, n - len(lines))
         prev = " ".join(lines[-3:])
-        prompt = (f"Write exactly {k} new lines about: {topic}. Each line is one complete sentence of 8 to 20 words. "
+        prompt = (f"Write exactly {k} new lines about: {topic}. Each line is one short sentence of 6 to 12 words. "
                   "Plain text only: no numbering, no bullets, no markdown, no blank lines, no introduction."
                   + (f" Continue the text. Do not repeat or reword these earlier lines: {prev}" if prev else ""))
         emit("thinking", label="HULK")
-        print(f"      writing... {len(lines)}/{n} lines")
+        print(f"      writing... {len(lines)}/{n} lines  ({time.time() - t0:.0f}s)")
         msg = call_model([{"role": "system", "content": "You are a writing assistant. Output only the requested lines."},
-                          {"role": "user", "content": prompt}], None, temp=0.7)
+                          {"role": "user", "content": prompt}], None, temp=0.7, opts={"num_predict": k * 26})
         for raw in clean(msg.get("content", "")).splitlines():
             line = re.sub(r"^\s*(?:[-*\u2022]+|\d+[.)])\s*", "", raw).strip()
             key = re.sub(r"\W+", " ", line.lower())
@@ -1264,6 +1270,26 @@ def run_compose(user_text, n, topic, chat_log):
         reason = re.sub(r"^(ERROR|DENIED|BLOCKED)\W*", "", bad[3].splitlines()[0])[:120]
         reply = f"{bad[0].replace('_', ' ')} failed. {reason}"
     present("HULK", "compose: the model writes, Hulk types", user_text, reply, actions, chat_log)
+
+
+# ---------------------------------------------------------------- calling a character by name: "Hulk, open notepad"
+_ADDR_STRONG = r"iron\s*man|captain\s+america|captain|spider[\s-]?man|hulk|black\s+widow"
+_ADDR_NICK = r"tony|stark|cap|steve|spidey|peter|bruce|natasha|widow"
+ADDRESS_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay|yo)\W+)?(?:(?P<strong>" + _ADDR_STRONG + r")\b[\s,:.!]*|(?P<nick>" + _ADDR_NICK + r")\b\s*[,:]\s*)(?P<rest>.*)$", re.I | re.S)
+
+
+def parse_address(text):
+    """'Hulk, open notepad' -> ('HULK', 'open notepad'). The named character is the one who comes to the centre and works."""
+    m = ADDRESS_RE.match(text)
+    if not m:
+        return None
+    name = re.sub(r"[\s-]+", " ", (m.group("strong") or m.group("nick")).lower()).strip()
+    for words, label in ((("iron man", "ironman", "tony", "stark"), "IRON_MAN"), (("captain america", "captain", "cap", "steve"), "CAPTAIN"),
+                         (("spider man", "spiderman", "spidey", "peter"), "SPIDER_MAN"), (("hulk", "bruce"), "HULK"),
+                         (("black widow", "widow", "natasha"), "BLACK_WIDOW")):
+        if name in words:
+            return label, m.group("rest").strip(" ,.")
+    return None
 
 
 def respond(label, how, user_text, chat_log):
@@ -1484,6 +1510,25 @@ def run_request(text, chat_log, forced=None):
     LAST_OK = False
     emit("request", label=None)
     text = _NOTEPAD_FIX.sub("notepad", text)   # "note pad" = notepad
+    addr = None
+    if not forced:
+        pa = parse_address(text)
+        if pa:
+            addr, text = pa
+            spec = SPECIALISTS[addr]
+            if not text:   # only the name was said: that character steps up and waits for the job
+                emit("route", label=addr)
+                msg = f"{spec['title']} here. What do you need?"
+                print(paint(f"\n[{spec['title']}] (you called me)", spec["color"]) + "\n  " + msg)
+                if VOICE_ON:
+                    try:
+                        speak(msg)
+                    except Exception:
+                        pass
+                time.sleep(0.8)
+                LAST_OK = True
+                emit("idle")
+                return
     try:
         if not forced:
             comp = parse_compose(text)
@@ -1492,10 +1537,17 @@ def run_request(text, chat_log, forced=None):
                 return
             calls = fast_command(text)
             if calls:
+                if addr and calls[0][0] != "CLARIFY":
+                    if all(n in SPECIALISTS[addr]["tools"] for _, n, _ in calls):
+                        calls = [(addr, n, a) for _, n, a in calls]   # the character you called does it himself
+                    else:
+                        print(paint(f"  ({SPECIALISTS[addr]['title']} has no tool for that, so {SPECIALISTS[calls[0][0]]['title']} takes it.)", "90"))
                 run_fast(calls, text, chat_log)
                 return
         if forced:
             label, how = forced, "forced"
+        elif addr:
+            label, how = addr, "you called this character"
         else:
             label, how = route(text)
         emit("route", label=label)
