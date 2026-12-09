@@ -20,14 +20,18 @@ LANG = os.environ.get("AVENGERS_VOICE_LANG", "en").lower()
 
 # label -> (english voice, telugu voice, pitch, rate)   pitch/rate are edge-tts strings
 # Big pitch shifts make the sound crackly, so each hero gets a different base voice and only a MILD shift.
+# A hero is spoken in the CLONED voice as soon as its sample file exists (see CLONE_REFS below); until then it keeps
+# its normal edge-tts voice, so you can add the voices one at a time. Samples: <PREFIX>_VOICE_final.wav (English),
+# <PREFIX>_TE_REF.wav + <PREFIX>_TE_REF.txt (Telugu). Make them with:  python prepare_voice.py <hero> <recording>
 PROFILES = {
-    "IRON_MAN":    ("clone:iron_man",          "te-IN-MohanNeural",  "+0Hz",   "+8%"),   # cloned from IRONMAN_VOICE_clean.mp3 (XTTS-v2); falls back to Guy
+    "IRON_MAN":    ("clone:iron_man",          "te-IN-MohanNeural",  "+0Hz",   "+8%"),   # cloned from IRONMAN_VOICE_final.wav (XTTS-v2); falls back to Guy
     "CAPTAIN":     ("en-US-ChristopherNeural", "te-IN-MohanNeural",  "-4Hz",   "+0%"),
     "SPIDER_MAN":  ("en-US-AndrewNeural",      "te-IN-MohanNeural",  "+8Hz",   "+10%"),
     "HULK":        ("en-GB-RyanNeural",        "te-IN-MohanNeural",  "-40Hz",  "-15%"),
     "BLACK_WIDOW": ("en-US-AriaNeural",        "te-IN-ShrutiNeural", "-2Hz",   "+3%"),
     "CHAT":        ("en-IN-PrabhatNeural",     "te-IN-MohanNeural",  "+0Hz",   "+0%"),
 }
+_EN_EDGE = dict(PROFILES)    # untouched copy: the edge-tts voice each hero falls back to
 
 import queue
 import re
@@ -45,6 +49,7 @@ TE_PROFILES = {
     "BLACK_WIDOW": ("te-IN-ShrutiNeural", "-4Hz",   "+4%"),    # cool, steady
     "CHAT":        ("te-IN-ShrutiNeural", "+6Hz",   "+0%"),    # the Core assistant
 }
+_TE_EDGE = dict(TE_PROFILES)
 
 _PLAY_LOCK = threading.Lock()   # one voice at a time, so an instant "on it" and the final answer never overlap
 _STOP = threading.Event()       # set by stop_speaking(): cuts the current line short (barge-in)
@@ -105,11 +110,28 @@ def to_telugu(text):
 # Personal use only: do not publish the sample or audio made from it if it is a real actor's voice.
 CLONE_PREFIX = "clone:"
 _HERE = os.path.dirname(os.path.abspath(__file__))
-CLONE_REFS = {"iron_man": os.path.join(_HERE, "IRONMAN_VOICE_final.wav")}
+# hero key -> (file prefix, XTTS speed). Speed gives each hero a different pace; 1.0 = the sample's own pace.
+HEROES = {"iron_man": ("IRONMAN", 1.0), "captain": ("CAPTAIN", 0.95), "spider_man": ("SPIDERMAN", 1.08),
+          "hulk": ("HULK", 0.85), "black_widow": ("BLACKWIDOW", 1.0)}
+_LABEL = {"iron_man": "IRON_MAN", "captain": "CAPTAIN", "spider_man": "SPIDER_MAN", "hulk": "HULK", "black_widow": "BLACK_WIDOW"}
+CLONE_REFS = {k: os.path.join(_HERE, f"{v[0]}_VOICE_final.wav") for k, v in HEROES.items()}
+CLONE_SPEED = {k: v[1] for k, v in HEROES.items()}
 CLONE_TEMPERATURE = 0.55   # lower = steadier and closer to the sample (but flatter); higher = livelier but less consistent
 CLONE_MIN_CHUNK = 45       # merge short sentences into chunks of at least this many characters: XTTS is weakest on tiny lines
 _GEN_KW_OK = [True]
-CLONE_FALLBACK = ("en-US-GuyNeural", "+0Hz", "+8%")     # used if the clone cannot run
+CLONE_FALLBACK = ("en-US-GuyNeural", "+0Hz", "+8%")     # used if the clone cannot run (Iron Man)
+def _enable_clones():
+    """Point each hero at its cloned voice if its sample files exist (call again after adding a sample)."""
+    for key, label in _LABEL.items():
+        if os.path.exists(CLONE_REFS[key]):
+            _, te_v, pitch, rate = _EN_EDGE[label]
+            PROFILES[label] = (CLONE_PREFIX + key, te_v, pitch, rate)
+        wav, txt = TE_CLONE_REFS[key]
+        if os.path.exists(wav) and os.path.exists(txt):
+            _, p, r = _TE_EDGE[label]
+            TE_PROFILES[label] = (TE_CLONE_PREFIX + key, p, r)
+
+
 _XTTS = None
 _XTTS_LOCK = threading.Lock()
 _REF_CACHE = {}
@@ -183,7 +205,8 @@ def _clone_synth(text, name, path):
     with _XTTS_LOCK:                      # XTTS makes one sentence at a time
         if _GEN_KW_OK[0]:
             try:
-                tts.tts_to_file(text=text, speaker_wav=ref, language="en", file_path=path, temperature=CLONE_TEMPERATURE)
+                tts.tts_to_file(text=text, speaker_wav=ref, language="en", file_path=path, temperature=CLONE_TEMPERATURE,
+                                speed=CLONE_SPEED.get(name, 1.0))
                 return
             except Exception as e:
                 _GEN_KW_OK[0] = False
@@ -196,12 +219,15 @@ def _clone_synth(text, name, path):
 #   IRONMAN_TE_REF.wav   8-10 seconds of clean Telugu speech, one speaker
 #   IRONMAN_TE_REF.txt   exactly what is said in that recording (UTF-8 text)
 TE_CLONE_PREFIX = "clone-te:"
-TE_CLONE_REFS = {"iron_man": (os.path.join(_HERE, "IRONMAN_TE_REF.wav"), os.path.join(_HERE, "IRONMAN_TE_REF.txt"))}
+TE_CLONE_REFS = {k: (os.path.join(_HERE, f"{v[0]}_TE_REF.wav"), os.path.join(_HERE, f"{v[0]}_TE_REF.txt"))
+                 for k, v in HEROES.items()}
 TE_CLONE_FALLBACK = ("te-IN-MohanNeural", "+6Hz", "+12%")     # used if the Telugu clone cannot run
 _INDICF5 = None
 _INDICF5_LOCK = threading.Lock()
 _TE_BROKEN = [False]
+_TE_BAD = set()            # heroes whose Telugu sample is missing/too long (the others keep their cloned voice)
 _TE_REF_CACHE = {}
+_enable_clones()
 
 
 def _te_ref(name):
@@ -447,7 +473,8 @@ def split_sentences(text, min_len=16, max_len=220):
 def _synth_file(text, voice, pitch, rate):
     """Cloned voice (XTTS, wav) or edge-tts (mp3, with one retry). Returns the path, or raises."""
     if voice.startswith(TE_CLONE_PREFIX):
-        if not _TE_BROKEN[0]:
+        te_name = voice[len(TE_CLONE_PREFIX):]
+        if not _TE_BROKEN[0] and te_name not in _TE_BAD:
             fd, path = tempfile.mkstemp(suffix=".wav")
             os.close(fd)
             try:
@@ -458,21 +485,25 @@ def _synth_file(text, voice, pitch, rate):
                     return path
                 raise RuntimeError("empty audio")
             except Exception as e:
-                if _INDICF5 is None or isinstance(e, (FileNotFoundError, ValueError)):
-                    _TE_BROKEN[0] = True      # model or sample problem: stop trying until the app is restarted
-                _warn(f"Telugu cloned voice failed ({type(e).__name__}: {e}); using the Mohan voice instead.")
+                if _INDICF5 is None:
+                    _TE_BROKEN[0] = True      # the model itself could not load: stop trying until the app is restarted
+                elif isinstance(e, (FileNotFoundError, ValueError)):
+                    _TE_BAD.add(te_name)      # this hero's sample is the problem: only this hero falls back
+                _warn(f"Telugu cloned voice for {te_name} failed ({type(e).__name__}: {e}); using its normal Telugu voice instead.")
                 try:
                     os.remove(path)
                 except OSError:
                     pass
-        voice, pitch, rate = TE_CLONE_FALLBACK
+        tf = _TE_EDGE.get(_LABEL.get(te_name, ""), TE_CLONE_FALLBACK)
+        voice, pitch, rate = TE_CLONE_FALLBACK if tf[0].startswith(TE_CLONE_PREFIX) else tf
     if voice.startswith(CLONE_PREFIX):
+        en_name = voice[len(CLONE_PREFIX):]
         if not _CLONE_BROKEN[0]:
             fd, path = tempfile.mkstemp(suffix=".wav")
             os.close(fd)
             try:
                 t0 = time.time()
-                _clone_synth(text, voice[len(CLONE_PREFIX):], path)
+                _clone_synth(text, en_name, path)
                 if os.path.getsize(path) > 0:
                     print(f"  [voice] cloned voice made {len(text)} characters in {time.time() - t0:.1f}s")
                     return path
@@ -480,12 +511,13 @@ def _synth_file(text, voice, pitch, rate):
             except Exception as e:
                 if _XTTS is None:         # the model itself could not load: stop trying this session
                     _CLONE_BROKEN[0] = True
-                _warn(f"cloned voice failed ({type(e).__name__}: {e}); using the Guy voice instead.")
+                _warn(f"cloned voice for {en_name} failed ({type(e).__name__}: {e}); using its normal voice instead.")
                 try:
                     os.remove(path)
                 except OSError:
                     pass
-        voice, pitch, rate = CLONE_FALLBACK
+        ef = _EN_EDGE.get(_LABEL.get(en_name, ""))
+        voice, pitch, rate = CLONE_FALLBACK if (not ef or ef[0].startswith(CLONE_PREFIX)) else (ef[0], ef[2], ef[3])
     last = None
     for _ in range(2):
         fd, path = tempfile.mkstemp(suffix=".mp3")
