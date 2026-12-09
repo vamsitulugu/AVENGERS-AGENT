@@ -1,0 +1,9 @@
+
+# Voice samples and test outputs (personal voice recordings)
+*_VOICE_*.wav
+*_VOICE_*.mp3
+*_TE_REF*.wav
+*_TE_REF.txt
+voice_tests/
+ironman_test*.wav
+ironman_te_test*.wav

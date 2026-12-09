@@ -83,3 +83,8 @@ node_modules
 voice_tests/
 ironman_test*.wav
 ironman_te_test*.wav
+
+*voice.mp3
+*_VOICE.mp3
+HULK_VOICE.mp3
+venv_backup.txt
