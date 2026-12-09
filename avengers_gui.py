@@ -91,6 +91,10 @@ class App:
         tk.Checkbutton(left, text="Speak replies", variable=self.voice_var, command=self._toggle_voice,
                        bg=PANEL, fg=FG, selectcolor=CARD, activebackground=PANEL, activeforeground=FG
                        ).pack(side="bottom", anchor="w", padx=14)
+        self.te_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(left, text="Telugu voices", variable=self.te_var, command=self._toggle_telugu,
+                       bg=PANEL, fg=FG, selectcolor=CARD, activebackground=PANEL, activeforeground=FG
+                       ).pack(side="bottom", anchor="w", padx=14)
         self.talk_var = tk.BooleanVar(value=False)
         tk.Checkbutton(left, text="Talk mode (hands-free)", variable=self.talk_var, command=self._toggle_talk,
                        bg=PANEL, fg=FG, selectcolor=CARD, activebackground=PANEL, activeforeground=FG
@@ -202,6 +206,16 @@ class App:
 
     def _toggle_voice(self):
         core.VOICE_ON = self.voice_var.get()
+
+    def _toggle_telugu(self):
+        import avengers_voice
+        avengers_voice.set_language("te" if self.te_var.get() else "en")
+        if self.te_var.get():
+            core.VOICE_ON = True
+            self.voice_var.set(True)
+            self._write("Telugu voices on. The heroes speak Telugu (needs internet). You still talk to me in English.\n", "dim")
+        else:
+            self._write("English voices on.\n", "dim")
 
     def _toggle_talk(self):
         if self.talk_var.get():

@@ -1,0 +1,271 @@
+diff --git a/avengers_core.py b/avengers_core.py
+index f943b5a..c151d84 100644
+--- a/avengers_core.py
++++ b/avengers_core.py
+@@ -1141,8 +1141,8 @@ def summarize_actions(actions):
+ def _speakable(reply):
+     text = re.sub(r"\n?\(?(?:No tool was used|chat only).*$", "", reply, flags=re.S).strip()
+     text = re.sub(r"https?://\S+", "link", text)
+-    if len(text) > 240:
+-        cut = text[:240]
++    if len(text) > 400:
++        cut = text[:400]
+         end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "))
+         text = cut[:end + 1] if end > 60 else cut
+     return text
+diff --git a/avengers_voice.py b/avengers_voice.py
+index 1eb14f0..aa0ceda 100644
+--- a/avengers_voice.py
++++ b/avengers_voice.py
+@@ -14,6 +14,7 @@ import asyncio
+ import os
+ import subprocess
+ import tempfile
++import time
+ 
+ LANG = os.environ.get("AVENGERS_VOICE_LANG", "en").lower()
+ 
+@@ -23,13 +24,29 @@ PROFILES = {
+     "IRON_MAN":    ("en-US-GuyNeural",         "te-IN-MohanNeural",  "+0Hz",   "+8%"),
+     "CAPTAIN":     ("en-US-ChristopherNeural", "te-IN-MohanNeural",  "-4Hz",   "+0%"),
+     "SPIDER_MAN":  ("en-US-AndrewNeural",      "te-IN-MohanNeural",  "+8Hz",   "+10%"),
+-    "HULK":        ("en-GB-RyanNeural",        "te-IN-MohanNeural",  "-18Hz",  "-10%"),
++    "HULK":        ("en-GB-RyanNeural",        "te-IN-MohanNeural",  "-40Hz",  "-15%"),
+     "BLACK_WIDOW": ("en-US-AriaNeural",        "te-IN-ShrutiNeural", "-2Hz",   "+3%"),
+     "CHAT":        ("en-IN-PrabhatNeural",     "te-IN-MohanNeural",  "+0Hz",   "+0%"),
+ }
+ 
++import queue
++import re
++import sys
+ import threading
++
+ _PLAY_LOCK = threading.Lock()   # one voice at a time, so an instant "on it" and the final answer never overlap
++_STOP = threading.Event()       # set by stop_speaking(): cuts the current line short (barge-in)
++_WARNED = set()
++
++
++def _warn(msg):
++    """Tell the user ONCE why the voice fell back, instead of failing silently."""
++    if msg not in _WARNED:
++        _WARNED.add(msg)
++        try:
++            print(f"  [voice] {msg}")
++        except Exception:
++            pass
+ 
+ 
+ def _profile(label):
+@@ -42,36 +59,182 @@ async def _synth(text, voice, pitch, rate, path):
+     await edge_tts.Communicate(text, voice, pitch=pitch, rate=rate).save(path)
+ 
+ 
+-def _play_mp3(path):
+-    # Built into Windows, nothing to install. Blocks until the clip ends.
++# ------------------------------------------------------------------ playback (no PowerShell, no extra packages)
++_MCI_COUNTER = [0]
++
++
++def _mci(cmd):
++    import ctypes
++    buf = ctypes.create_unicode_buffer(255)
++    err = ctypes.windll.winmm.mciSendStringW(cmd, buf, 254, 0)
++    return err, buf.value
++
++
++def _play_mp3_mci(path):
++    """Windows MCI (winmm): built in, starts instantly, and can be interrupted. Blocks until the clip ends."""
++    _MCI_COUNTER[0] += 1
++    alias = f"av{_MCI_COUNTER[0]}"
++    err, _ = _mci(f'open "{path}" type mpegvideo alias {alias}')
++    if err:
++        raise RuntimeError(f"MCI open failed ({err})")
++    try:
++        err, _ = _mci(f"play {alias}")
++        if err:
++            raise RuntimeError(f"MCI play failed ({err})")
++        time.sleep(0.05)
++        while not _STOP.is_set():
++            _, mode = _mci(f"status {alias} mode")
++            if mode != "playing":
++                break
++            time.sleep(0.04)
++        _mci(f"stop {alias}")
++    finally:
++        _mci(f"close {alias}")
++
++
++def _play_mp3_powershell(path):
+     script = ("Add-Type -AssemblyName presentationCore; $p=New-Object System.Windows.Media.MediaPlayer; "
+               "$p.Open([Uri]$env:AV_MP3); while(-not $p.NaturalDuration.HasTimeSpan){Start-Sleep -Milliseconds 50}; "
+               "$p.Play(); Start-Sleep -Milliseconds ([int]$p.NaturalDuration.TimeSpan.TotalMilliseconds + 150); $p.Close()")
+-    subprocess.run(["powershell", "-NoProfile", "-Command", script], env={**os.environ, "AV_MP3": path}, timeout=120)
++    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
++    subprocess.run(["powershell", "-NoProfile", "-Command", script], env={**os.environ, "AV_MP3": path},
++                   timeout=120, creationflags=flags)
++
++
++def _play_mp3(path):
++    """Play an mp3 and block until it ends. MCI first (fast); the old PowerShell player is the backup."""
++    if sys.platform == "win32":
++        try:
++            return _play_mp3_mci(path)
++        except Exception as e:
++            _warn(f"fast player failed ({e}); using the slower backup player")
++    _play_mp3_powershell(path)
++
++
++# ------------------------------------------------------------------ text -> something nice to listen to
++_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200d]")
++
++
++def clean_for_speech(text):
++    """Remove everything a voice would read badly: markdown, code, links, file paths, emoji."""
++    t = text or ""
++    t = re.sub(r"```.*?```", " ", t, flags=re.S)
++    t = re.sub(r"`([^`]*)`", r"\1", t)
++    t = re.sub(r"https?://\S+", "link", t)
++    t = re.sub(r"\b[A-Za-z]:\\[^\s,;]*", "the file", t)           # C:\Users\...
++    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)               # [text](url)
++    t = re.sub(r"^\s{0,3}#{1,6}\s*", "", t, flags=re.M)             # headings
++    t = re.sub(r"^\s*[-*\u2022]\s+", "", t, flags=re.M)            # bullets
++    t = re.sub(r"[*_~|<>]{1,}", " ", t)
++    t = _EMOJI.sub("", t)
++    t = t.replace("->", " to ").replace("=>", " to ").replace("&", " and ")
++    t = re.sub(r"\s+", " ", t).strip()
++    return t
++
++
++def split_sentences(text, min_len=16, max_len=220):
++    """Short natural chunks: the first one is ready fast, the rest are prepared while it plays."""
++    parts = re.split(r"(?<=[.!?])\s+", text.strip())
++    chunks, cur = [], ""
++    for p in parts:
++        if not p:
++            continue
++        cur = (cur + " " + p).strip() if cur else p
++        if len(cur) >= min_len:
++            chunks.append(cur)
++            cur = ""
++    if cur:
++        if chunks and len(cur) < min_len:
++            chunks[-1] += " " + cur
++        else:
++            chunks.append(cur)
++    out = []
++    for c in chunks:                      # very long sentence: cut at a comma/space
++        while len(c) > max_len:
++            cut = max(c.rfind(", ", 0, max_len), c.rfind(" ", 0, max_len))
++            cut = cut if cut > 40 else max_len
++            out.append(c[:cut].strip())
++            c = c[cut:].strip(" ,")
++        if c:
++            out.append(c)
++    return out
++
++
++def _synth_file(text, voice, pitch, rate):
++    """edge-tts -> temp mp3, with one retry. Returns the path, or raises."""
++    last = None
++    for _ in range(2):
++        fd, path = tempfile.mkstemp(suffix=".mp3")
++        os.close(fd)
++        try:
++            asyncio.run(asyncio.wait_for(_synth(text, voice, pitch, rate, path), timeout=12))
++            if os.path.getsize(path) > 0:
++                return path
++            last = RuntimeError("empty audio")
++        except Exception as e:
++            last = e
++        try:
++            os.remove(path)
++        except OSError:
++            pass
++    raise last
++
++
++def stop_speaking():
++    """Cut the hero off mid-sentence (call this when you start talking)."""
++    _STOP.set()
+ 
+ 
+ def speak_as(label, text, fallback=None):
+-    """Speak `text` in `label`'s voice. `fallback(text)` is used when edge-tts cannot be used."""
+-    text = (text or "").strip()
++    """Speak `text` in `label`'s voice, sentence by sentence: sentence 2 is prepared while sentence 1 plays.
++    `fallback(text)` (the old Windows voice) is used only for the part edge-tts could not do."""
++    text = clean_for_speech(text)
+     if not text:
+         return
+-    path = None
+-    try:
+-        voice, pitch, rate = _profile(label)
+-        fd, path = tempfile.mkstemp(suffix=".mp3")
+-        os.close(fd)
+-        asyncio.run(asyncio.wait_for(_synth(text, voice, pitch, rate, path), timeout=15))
+-        with _PLAY_LOCK:
+-            _play_mp3(path)
+-    except Exception:
+-        if fallback:
+-            fallback(text)
+-    finally:
+-        if path:
++    chunks = split_sentences(text)
++    voice, pitch, rate = _profile(label)
++    q = queue.Queue(maxsize=2)
++
++    def producer():
++        for i, c in enumerate(chunks):
++            if _STOP.is_set():
++                break
++            try:
++                q.put((c, _synth_file(c, voice, pitch, rate)))
++            except Exception as e:
++                _warn(f"edge-tts failed ({type(e).__name__}: {e}). Using the plain Windows voice. "
++                      "Check your internet / VPN.")
++                q.put((" ".join(chunks[i:]), None))   # the rest goes to the fallback voice
++                break
++        q.put(None)
++
++    with _PLAY_LOCK:
++        _STOP.clear()
++        threading.Thread(target=producer, daemon=True).start()
++        while True:
++            item = q.get()
++            if item is None:
++                break
++            chunk, path = item
++            if _STOP.is_set():
++                if path:
++                    try: os.remove(path)
++                    except OSError: pass
++                continue
+             try:
+-                os.remove(path)
+-            except OSError:
+-                pass
++                if path:
++                    _play_mp3(path)
++                elif fallback:
++                    fallback(chunk)
++            except Exception as e:
++                _warn(f"playback failed ({type(e).__name__}: {e})")
++                if fallback:
++                    try: fallback(chunk)
++                    except Exception: pass
++            finally:
++                if path:
++                    try: os.remove(path)
++                    except OSError: pass
+ 
+ 
+ # ------------------------------------------------------------------ live, in-character talking
+@@ -109,7 +272,7 @@ def _ask_model(call_model, messages):
+             pass
+     t = threading.Thread(target=run, daemon=True)
+     t.start()
+-    t.join(12)   # a slow model must never freeze the conversation: fall back to the template
++    t.join(8)   # a slow model must never freeze the conversation: fall back to the template
+     try:
+         return (box["m"].get("content") or "").strip()
+     except Exception:

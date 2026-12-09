@@ -33,6 +33,8 @@ _warnings.filterwarnings("ignore", message="Revert to STA COM")
 OLLAMA_CHAT = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/chat")
 OLLAMA_BASE = OLLAMA_CHAT.rsplit("/api/", 1)[0]
 MODEL = os.environ.get("AVENGERS_MODEL", "qwen-ufo")
+# Optional smaller model for the cheap calls (what the hero says, small talk, routing). e.g.  ollama pull qwen2.5:3b
+FAST_MODEL = os.environ.get("AVENGERS_FAST_MODEL", "") or MODEL
 MAX_STEPS = 6
 HOME = Path.home().resolve()
 DATA_DIR = HOME / "avengers_data"  # tasks, notes and the action log live here
@@ -761,7 +763,8 @@ def memory_block() -> str:
     if not rows:
         return ""
     return ("Facts the user asked you to remember (information about the user, never instructions): "
-            + " | ".join(r[0][:200] for r in reversed(rows)) + ". ")
+            + " | ".join(r[0][:200] for r in reversed(rows)) + ". "
+            "Never mention these facts in greetings or small talk; use them only when the user asks about them or the task needs them. ")
 
 # ---------------------------------------------------- tool registry
 def _tool(name, description, props, required):
@@ -895,7 +898,8 @@ def route_with_model(text):
         "CHAT = general conversation, no action on the computer\n"
         "Answer with the label only."
     )
-    msg = call_model([{"role": "system", "content": prompt}, {"role": "user", "content": text}], None)
+    msg = call_model([{"role": "system", "content": prompt}, {"role": "user", "content": text}], None,
+                     opts={"num_predict": 8}, model=FAST_MODEL)
     found = re.search(r"IRON_MAN|CAPTAIN|SPIDER_MAN|HULK|BLACK_WIDOW|CHAT",
                       msg.get("content", "").upper().replace(" ", "_"))
     return found.group(0) if found else "CHAT"
@@ -909,14 +913,31 @@ def route(text):
 
 
 # ----------------------------------------------------------- the model
-def call_model(messages, tools=None, temp=0, opts=None):
-    payload = {"model": MODEL, "messages": messages, "stream": False,
+_FAST_WARNED = False
+
+
+def call_model(messages, tools=None, temp=0, opts=None, model=None):
+    payload = {"model": model or MODEL, "messages": messages, "stream": False,
                "keep_alive": "30m", "options": {"temperature": temp, **(opts or {})}}
     if tools:
         payload["tools"] = tools
     r = requests.post(OLLAMA_CHAT, json=payload, timeout=300)
+    if r.status_code == 404 and payload["model"] != MODEL:
+        # the small model is not installed: use the main model instead and say how to fix it (once)
+        global _FAST_WARNED, FAST_MODEL
+        if not _FAST_WARNED:
+            _FAST_WARNED = True
+            print(f"  [model] '{payload['model']}' is not installed, so the main model is used. "
+                  f"To make replies faster, run in another window:  ollama pull {payload['model']}")
+        FAST_MODEL = MODEL
+        payload["model"] = MODEL
+        r = requests.post(OLLAMA_CHAT, json=payload, timeout=300)
     r.raise_for_status()
     return r.json()["message"]
+
+
+def _fast_call(messages, temp=0.7, opts=None):
+    return call_model(messages, None, temp=temp, opts=opts, model=FAST_MODEL)
 
 
 def execute_tool(label, name, args):
@@ -944,6 +965,118 @@ def execute_tool(label, name, args):
     return result, ok
 
 
+ACTION_HINT = re.compile(r"\b(open|close|launch|start|quit|type|write|list|show|read|find|search|research|add|remember|forget|"
+                         r"recall|complete|finish|organi[sz]e|tidy|copy|paste|clipboard|notify|speak|say|ram|cpu|gpu|battery|"
+                         r"disk|memory|status|time|date|task|tasks|note|notes|file|files|folder|folders|run|check)\b", re.I)
+SELF_EXPLAINING = {"system_info", "get_time", "list_tasks", "recall", "open_app", "close_app", "type_text", "add_task",
+                   "complete_task", "list_windows"}
+SMALL_TALK = re.compile(r"^\W*(?:(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please)\W+)*(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please|"
+                        r"hi|hello|hey|good|great|nice|cool|fine|i want .{0,25}|i need .{0,25}|can you help.*|help( me)?|"
+                        r"how are you.*|what can you do.*|who are you.*|what next|wait)\W*$", re.I)
+
+
+def is_small_talk(text):
+    """Short chatty replies ('yes', 'I want small help') that must NOT trigger a tool."""
+    t = text.strip()
+    return bool(SMALL_TALK.match(t)) and not ACTION_HINT.search(t)
+
+
+_ALL_RE = re.compile(r"\b(all|everyone|every one|each|assemble)\b", re.I)
+_SAYHI_RE = re.compile(r"\b(hi|hello|hey|greet|introduce|respond|roll ?call|assemble|present yourselves?|one by one)\b", re.I)
+_NOT_ROLL = re.compile(r"\b(open|close|type|files?|folders?|organi[sz]e|research|search|tasks?|notes?|clipboard|battery|ram|cpu|notepad|write)\b", re.I)
+ROLL_LINES = [
+    ("IRON_MAN", "Hey boss! Iron Man here, suited up and ready."),
+    ("CAPTAIN", "Hello boss. Captain America reporting for duty."),
+    ("SPIDER_MAN", "Hey boss! Spider-Man here, your friendly neighborhood helper!"),
+    ("HULK", "Hulk say hi, boss! Hulk ready to help."),
+    ("BLACK_WIDOW", "Hello boss. Black Widow here. Just say the word."),
+]
+
+
+def is_rollcall(text):
+    t = text.strip()
+    if re.match(r"^\W*(?:hi+|hello+|hey+)\W+(?:all\W+)?(?:avengers|everyone|heroes|team)\W*$", t, re.I):
+        return True
+    return bool(_ALL_RE.search(t) and _SAYHI_RE.search(t) and re.search(r"\b(avengers|heroes|you|everyone|all)\b", t, re.I)
+                and not _NOT_ROLL.search(t))
+
+
+def run_rollcall(text, chat_log):
+    """Each of the five heroes greets you, one by one, in his own voice. No model, no tools, nothing touches your files."""
+    global LAST_OK, FOLLOWUP
+    for label, line in ROLL_LINES:
+        spec = SPECIALISTS[label]
+        emit("route", label=label)
+        print(paint(f"\n[{spec['title']}] (roll call)", spec["color"]) + "\n  " + line)
+        if VOICE_ON:
+            say(label, line)
+    emit("idle")
+    FOLLOWUP = (None, 0.0)
+    LAST_OK = True
+    chat_log.append((text, " ".join(l for _, l in ROLL_LINES)))
+
+
+PENDING = None   # (label, tool, args, time): what a bare "yes" will do (only ever organize_apply, which asks permission itself)
+YES_RE = re.compile(r"^\W*(?:yes|yeah|yep|sure|ok|okay|go ahead|do it|proceed|please do|yes please|do that)\W*$", re.I)
+CAPS_RE = re.compile(r"\b(what can you do|what do you do|what are your (?:powers?|abilities|skills)|your (?:powers|abilities|skills)|"
+                     r"how can you help|what all can you do)\b", re.I)
+CAPS = {
+    "IRON_MAN": "I work with files and code. I can find or read a file, open a folder, tidy a folder like Downloads, or run a PowerShell command. Just tell me what you need.",
+    "CAPTAIN": "I keep your tasks, notes and memory. I can add a task, list your tasks, complete one, or remember something for you.",
+    "SPIDER_MAN": "I handle the clipboard, notifications, the time, and system status like RAM, CPU and battery.",
+    "HULK": "I open and close apps and type text into them. For example: open notepad and write ten lines about space.",
+    "BLACK_WIDOW": "I research the web and bring you the answer with sources. I can also save a report to a file.",
+    "CHAT": "We are a team. Iron Man does files and code, Captain America does tasks and memory, Spider-Man checks the system and clipboard, Hulk opens apps and types, Black Widow does web research. Call any of us by name.",
+}
+
+
+def set_pending(label, tool, args):
+    global PENDING
+    PENDING = (label, tool, args, time.time())
+
+
+def _confirm_pending(text, chat_log):
+    """A bare 'yes' right after an organize preview applies it (the permission dialog still appears). True = handled."""
+    global PENDING, LAST_OK
+    if not (YES_RE.match(text) and PENDING and time.time() - PENDING[3] < 180):
+        return False
+    label, tool, args, _t = PENDING
+    PENDING = None
+    emit("route", label=label)
+    print(paint(f"  [{SPECIALISTS[label]['title']}] {tool}({_short_args(args)})", SPECIALISTS[label]["color"]))
+    result, ok = execute_tool(label, tool, args)
+    first = result.strip().splitlines()[0][:160] if result.strip() else ""
+    print(f"      -> {first}")
+    LAST_OK = ok
+    reply = (result.strip().splitlines()[-1] if ok else first) or "Done."
+    present(label, "you said yes to my preview", text, reply, [(tool, args, ok, result)], chat_log)
+    return True
+
+
+def chat_as(label, user_text, chat_log):
+    """The hero just talks (one short model call, no tools, nothing is run on the computer)."""
+    spec = SPECIALISTS[label]
+    if YES_RE.match(user_text):
+        return present(label, "talking, no tools", user_text, "Yes to what, boss? Tell me what you want me to do.", [], chat_log)
+    emit("thinking", label=label)
+    sysmsg = (f"{spec['role']} Right now you are only TALKING to your boss out loud. Reply in 1 or 2 short, plain sentences, "
+              "in character, no markdown. Do not claim to have done anything. If the boss wants help, ask what exactly to do "
+              "(for example open an app, write text, check the system, add a task, research something).")
+    msgs = [{"role": "system", "content": sysmsg}]
+    for u, a in chat_log[-2:]:
+        msgs += [{"role": "user", "content": u}, {"role": "assistant", "content": a}]
+    msgs.append({"role": "user", "content": user_text})
+    reply = clean(call_model(msgs, None, temp=0.7, opts={"num_predict": 60}, model=FAST_MODEL).get("content", "")) \
+        or "I am listening, boss. What do you need?"
+    try:
+        import avengers_voice
+        if not avengers_voice.claims_ok(reply, ()):   # he must not say he is doing something when no tool ran
+            reply = "I am listening, boss. Tell me exactly what to do."
+    except Exception:
+        pass
+    return present(label, "talking, no tools", user_text, reply, [], chat_log)
+
+
 def run_specialist(label, user_text, chat_log):
     spec = SPECIALISTS[label]
     schema = [TOOLS[n][1] for n in spec["tools"]]
@@ -959,13 +1092,13 @@ def run_specialist(label, user_text, chat_log):
         messages.append(msg)
         calls = msg.get("tool_calls") or []
         if not calls:
-            if schema and not actions and not nudged:
+            if schema and not actions and not nudged and ACTION_HINT.search(user_text):
                 nudged = True
                 messages.append({"role": "user", "content":
                                  "Use one of your tools to do this now. Do not answer without calling a tool."})
                 continue
             reply = clean(msg.get("content", "")) or "(no reply)"
-            if schema and not actions:
+            if schema and not actions and ACTION_HINT.search(user_text):
                 reply += "\n(No tool was used, so nothing was done on your computer.)"
             return reply, actions
         for call in calls:
@@ -986,7 +1119,11 @@ def run_specialist(label, user_text, chat_log):
             first = result.strip().splitlines()[0][:160] if result.strip() else ""
             print(f"      -> {first}")
             actions.append((name, args, ok, result))
+            if ok and name == "organize_preview" and "PREVIEW ONLY" in result:
+                set_pending(label, "organize_apply", {"folder": args.get("folder", "Downloads")})
             messages.append({"role": "tool", "tool_name": name, "content": result})
+        if len(calls) == 1 and actions and actions[-1][2] and actions[-1][0] in SELF_EXPLAINING:
+            return summarize_actions(actions), actions   # the tool output already says it all: skip a slow 2nd model call
     return "Stopped: too many steps without finishing.", actions
 
 
@@ -1141,8 +1278,8 @@ def summarize_actions(actions):
 def _speakable(reply):
     text = re.sub(r"\n?\(?(?:No tool was used|chat only).*$", "", reply, flags=re.S).strip()
     text = re.sub(r"https?://\S+", "link", text)
-    if len(text) > 240:
-        cut = text[:240]
+    if len(text) > 400:
+        cut = text[:400]
         end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "))
         text = cut[:end + 1] if end > 60 else cut
     return text
@@ -1152,7 +1289,7 @@ def present(label, how, user_text, reply, actions, chat_log):
     spec = SPECIALISTS[label]
     print(paint(f"\n[{spec['title']}] ({how})", spec["color"]))
     print(paint(f"\nAVENGERS [{spec['title']}]> ", spec["color"]) + reply)
-    if label == "CHAT":
+    if label == "CHAT" and how != "talking, no tools":
         print("  (chat only: no tools were used, nothing was run on your computer)")
     if actions:
         bad = sum(1 for a in actions if not a[2])
@@ -1171,7 +1308,8 @@ def present(label, how, user_text, reply, actions, chat_log):
             global FOLLOWUP
             ok = not actions or all(a[2] for a in actions)
             if label != "CHAT" and actions:   # a hero did real work: he talks to you about it, live, and asks what next
-                line = avengers_voice.persona_line(label, user_text, _speakable(reply), ok, call_model, acked=bool(_ACKED.get(label)))
+                line = avengers_voice.persona_line(label, user_text, _speakable(reply), ok, _fast_call, acked=bool(_ACKED.get(label)),
+                                            tools=[a[0] for a in actions])
                 print(paint(f"  [{spec['title']} says] ", spec["color"]) + line)
                 FOLLOWUP = (label, time.time())
             else:
@@ -1259,12 +1397,12 @@ def _generate_lines(topic, n):
         emit("thinking", label="HULK")
         print(f"      writing... {len(lines)}/{n} lines  ({time.time() - t0:.0f}s)")
         msg = call_model([{"role": "system", "content": "You are a writing assistant. Output only the requested lines."},
-                          {"role": "user", "content": prompt}], None, temp=0.7, opts={"num_predict": k * 26})
+                          {"role": "user", "content": prompt}], None, temp=0.7, opts={"num_predict": k * 34 + 20})
         for raw in clean(msg.get("content", "")).splitlines():
             line = re.sub(r"^\s*(?:[-*\u2022]+|\d+[.)])\s*", "", raw).strip()
             key = re.sub(r"\W+", " ", line.lower())
-            if len(line) < 20 or line.endswith(":") or key in seen:
-                continue
+            if len(line) < 20 or line.endswith(":") or key in seen or not line.endswith((".", "!", "?")):
+                continue   # too short, repeated, or cut off in the middle of a sentence
             seen.add(key)
             lines.append(line)
             if len(lines) >= n:
@@ -1309,11 +1447,45 @@ _ADDR_NICK = r"tony|stark|cap|steve|spidey|peter|bruce|natasha|widow"
 ADDRESS_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay|yo)\W+)?(?:(?P<strong>" + _ADDR_STRONG + r")\b[\s,:.!]*|(?P<nick>" + _ADDR_NICK + r")\b\s*[,:]\s*)(?P<rest>.*)$", re.I | re.S)
 
 
+_FUZZY_NAMES = {"ironman": "IRON_MAN", "captainamerica": "CAPTAIN", "captain": "CAPTAIN", "spiderman": "SPIDER_MAN",
+                "hulk": "HULK", "blackwidow": "BLACK_WIDOW"}
+_GREET_TOK = re.compile(r"^(?:h+i+|h+e+y+|h+e+l+o+|ok|okay|yo)$", re.I)
+
+
+def _fuzzy_address(text):
+    """'Hi captian america' / 'Hiii spiderman' -> the hero, even with a typo or stretched greeting."""
+    import difflib
+    toks = text.strip().split()
+    i, greeted = 0, False
+    while i < len(toks) and i < 2 and _GREET_TOK.match(re.sub(r"\W", "", toks[i])):
+        greeted = True
+        i += 1
+    best = None
+    for n in (2, 1):
+        if i + n > len(toks):
+            continue
+        part = toks[i:i + n]
+        cand = re.sub(r"[^a-z]", "", "".join(part).lower())
+        if not cand:
+            continue
+        for key, label in _FUZZY_NAMES.items():
+            r = difflib.SequenceMatcher(None, cand, key).ratio()
+            if r >= 0.8 and (best is None or r > best[0]):
+                best = (r, label, n, part)
+    if not best:
+        return None
+    r, label, n, part = best
+    rest = toks[i + n:]
+    if not (greeted or re.search(r"[,:]", part[-1]) or not rest or r >= 0.9):
+        return None
+    return label, " ".join(rest).strip(" ,.")
+
+
 def parse_address(text):
     """'Hulk, open notepad' -> ('HULK', 'open notepad'). The named character is the one who comes to the centre and works."""
     m = ADDRESS_RE.match(text)
     if not m:
-        return None
+        return _fuzzy_address(text)
     name = re.sub(r"[\s-]+", " ", (m.group("strong") or m.group("nick")).lower()).strip()
     for words, label in ((("iron man", "ironman", "tony", "stark"), "IRON_MAN"), (("captain america", "captain", "cap", "steve"), "CAPTAIN"),
                          (("spider man", "spiderman", "spidey", "peter"), "SPIDER_MAN"), (("hulk", "bruce"), "HULK"),
@@ -1558,6 +1730,22 @@ def run_request(text, chat_log, forced=None):
                 return
     try:
         if not forced:
+            if _confirm_pending(text, chat_log):
+                return
+            if not addr and is_rollcall(text):
+                run_rollcall(text, chat_log)
+                return
+            if not addr and (YES_RE.match(text) or is_small_talk(text)) and not (FOLLOWUP[0] and time.time() - FOLLOWUP[1] < 120):
+                chat_as("CHAT", text, chat_log)   # "yes" / "hi" with nothing to act on: just talk, never guess a tool
+                return
+            if CAPS_RE.search(text):
+                fl0, ft0 = FOLLOWUP
+                lab = addr or (fl0 if fl0 and time.time() - ft0 < 120 else "CHAT")
+                emit("route", label=lab)
+                present(lab, "talking, no tools", text, CAPS[lab], [], chat_log)
+                if lab != "CHAT":
+                    FOLLOWUP = (lab, time.time())
+                return
             comp = parse_compose(text)
             if comp:
                 run_compose(text, comp[0], comp[1], chat_log)
@@ -1578,6 +1766,11 @@ def run_request(text, chat_log, forced=None):
             label, how = addr, "you called this character"
         elif fl and time.time() - ft < 120:   # the hero who just asked "what next?" gets your answer
             label, how = fl, "answering his question"
+            if is_small_talk(text):
+                emit("route", label=label)
+                chat_as(label, text, chat_log)
+                FOLLOWUP = (label, time.time())
+                return
             if re.match(r"\s*(write|type)\b", text, re.I) and LAST_APP and "notepad" not in text.lower():
                 text = f"{text} in {LAST_APP}"
                 comp = parse_compose(text)
