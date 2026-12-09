@@ -21,7 +21,7 @@ LANG = os.environ.get("AVENGERS_VOICE_LANG", "en").lower()
 # label -> (english voice, telugu voice, pitch, rate)   pitch/rate are edge-tts strings
 # Big pitch shifts make the sound crackly, so each hero gets a different base voice and only a MILD shift.
 PROFILES = {
-    "IRON_MAN":    ("en-US-GuyNeural",         "te-IN-MohanNeural",  "+0Hz",   "+8%"),
+    "IRON_MAN":    ("clone:iron_man",          "te-IN-MohanNeural",  "+0Hz",   "+8%"),   # cloned from IRONMAN_VOICE_clean.mp3 (XTTS-v2); falls back to Guy
     "CAPTAIN":     ("en-US-ChristopherNeural", "te-IN-MohanNeural",  "-4Hz",   "+0%"),
     "SPIDER_MAN":  ("en-US-AndrewNeural",      "te-IN-MohanNeural",  "+8Hz",   "+10%"),
     "HULK":        ("en-GB-RyanNeural",        "te-IN-MohanNeural",  "-40Hz",  "-15%"),
@@ -38,7 +38,7 @@ import threading
 # different pitch / speed on top of them. (Real Telugu-dub actors' voices cannot be copied with a free engine.)
 #   label -> (voice, pitch, rate)
 TE_PROFILES = {
-    "IRON_MAN":    ("te-IN-MohanNeural",  "+6Hz",   "+12%"),   # quick, confident
+    "IRON_MAN":    ("clone-te:iron_man",  "+0Hz",   "+0%"),    # YOUR recorded voice via IndicF5; falls back to Mohan
     "CAPTAIN":     ("te-IN-MohanNeural",  "-6Hz",   "-2%"),    # deep, calm
     "SPIDER_MAN":  ("te-IN-MohanNeural",  "+16Hz",  "+16%"),   # young, fast
     "HULK":        ("te-IN-MohanNeural",  "-40Hz",  "-18%"),   # very deep, slow
@@ -98,6 +98,166 @@ def to_telugu(text):
     except Exception as e:
         _warn(f"Telugu translation failed ({type(e).__name__}); speaking English instead. Check your internet.")
     return None
+
+
+# ------------------------------------------------------------------ cloned voice (XTTS-v2, runs on this PC)
+# A profile whose voice is "clone:<name>" is spoken by XTTS in the voice of the sample in CLONE_REFS.
+# Personal use only: do not publish the sample or audio made from it if it is a real actor's voice.
+CLONE_PREFIX = "clone:"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+CLONE_REFS = {"iron_man": os.path.join(_HERE, "IRONMAN_VOICE_final.wav")}
+CLONE_TEMPERATURE = 0.55   # lower = steadier and closer to the sample (but flatter); higher = livelier but less consistent
+CLONE_MIN_CHUNK = 45       # merge short sentences into chunks of at least this many characters: XTTS is weakest on tiny lines
+_GEN_KW_OK = [True]
+CLONE_FALLBACK = ("en-US-GuyNeural", "+0Hz", "+8%")     # used if the clone cannot run
+_XTTS = None
+_XTTS_LOCK = threading.Lock()
+_REF_CACHE = {}
+_CLONE_BROKEN = [False]
+
+
+def _clone_ref(name):
+    """XTTS reads wav most reliably: convert the sample once (mono, 22.05 kHz, max 30 s) and keep it next to it."""
+    if name in _REF_CACHE:
+        return _REF_CACHE[name]
+    src = CLONE_REFS[name]
+    if not os.path.exists(src):
+        raise FileNotFoundError(f"voice sample not found: {src}")
+    wav = os.path.splitext(src)[0] + "_ref.wav"
+    if not os.path.exists(wav) or os.path.getmtime(wav) < os.path.getmtime(src):
+        try:
+            import librosa
+            import soundfile
+            y, sr = librosa.load(src, sr=22050, mono=True, duration=30)
+            soundfile.write(wav, y, sr)
+        except Exception as e:
+            _warn(f"could not convert the voice sample to wav ({type(e).__name__}); using the original file")
+            wav = src
+    _REF_CACHE[name] = wav
+    return wav
+
+
+def _patch_torchaudio_load():
+    """torchaudio >= 2.9 reads audio through torchcodec, which needs FFmpeg DLLs that are easy to get wrong on Windows.
+    Our voice sample is a plain wav, so read it with soundfile instead (the original loader stays as the backup)."""
+    import soundfile
+    import torch
+    import torchaudio
+    orig = torchaudio.load
+    if getattr(orig, "_av_patched", False):
+        return
+
+    def load(path, *args, **kwargs):
+        try:
+            data, sr = soundfile.read(str(path), dtype="float32", always_2d=True)
+            return torch.from_numpy(data.T.copy()), sr
+        except Exception:
+            return orig(path, *args, **kwargs)
+    load._av_patched = True
+    torchaudio.load = load
+
+
+def _load_xtts():
+    global _XTTS
+    with _XTTS_LOCK:
+        if _XTTS is None:
+            from TTS.api import TTS
+            try:
+                _patch_torchaudio_load()
+            except Exception as e:
+                _warn(f"could not patch torchaudio.load ({type(e).__name__}: {e})")
+            tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2")
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    tts.to("cuda")
+            except Exception:
+                pass
+            _XTTS = tts
+        return _XTTS
+
+
+def _clone_synth(text, name, path):
+    tts = _load_xtts()
+    ref = _clone_ref(name)
+    with _XTTS_LOCK:                      # XTTS makes one sentence at a time
+        if _GEN_KW_OK[0]:
+            try:
+                tts.tts_to_file(text=text, speaker_wav=ref, language="en", file_path=path, temperature=CLONE_TEMPERATURE)
+                return
+            except Exception as e:
+                _GEN_KW_OK[0] = False
+                _warn(f"temperature option not accepted ({type(e).__name__}); using the default settings")
+        tts.tts_to_file(text=text, speaker_wav=ref, language="en", file_path=path)
+
+
+# ------------------------------------------------------------------ Telugu cloned voice (IndicF5, runs on this PC)
+# Reference = a recording of YOUR OWN voice (or someone who agreed to it) + the exact words said in it.
+#   IRONMAN_TE_REF.wav   8-10 seconds of clean Telugu speech, one speaker
+#   IRONMAN_TE_REF.txt   exactly what is said in that recording (UTF-8 text)
+TE_CLONE_PREFIX = "clone-te:"
+TE_CLONE_REFS = {"iron_man": (os.path.join(_HERE, "IRONMAN_TE_REF.wav"), os.path.join(_HERE, "IRONMAN_TE_REF.txt"))}
+TE_CLONE_FALLBACK = ("te-IN-MohanNeural", "+6Hz", "+12%")     # used if the Telugu clone cannot run
+_INDICF5 = None
+_INDICF5_LOCK = threading.Lock()
+_TE_BROKEN = [False]
+_TE_REF_CACHE = {}
+
+
+def _te_ref(name):
+    """Returns (24 kHz mono wav path, transcript) for the Telugu reference, converting the recording once."""
+    audio, text_file = TE_CLONE_REFS[name]
+    if not os.path.exists(audio):
+        raise FileNotFoundError(f"Telugu voice sample not found: {audio}")
+    if not os.path.exists(text_file):
+        raise FileNotFoundError(f"Telugu sample transcript not found: {text_file}")
+    key = (os.path.getmtime(audio), os.path.getmtime(text_file))
+    if _TE_REF_CACHE.get(name, (None,))[0] == key:
+        return _TE_REF_CACHE[name][1]
+    import librosa
+    import soundfile
+    y, sr = librosa.load(audio, sr=24000, mono=True)
+    if len(y) / sr > 12.5:
+        raise ValueError("the Telugu sample is longer than 12 seconds; trim it to about 8-10 seconds so it matches the transcript")
+    wav = os.path.splitext(audio)[0] + "_ref24.wav"
+    soundfile.write(wav, y, sr)
+    with open(text_file, "r", encoding="utf-8-sig") as f:
+        text = " ".join(f.read().split())
+    if not text:
+        raise ValueError("the Telugu sample transcript is empty")
+    _TE_REF_CACHE[name] = (key, (wav, text))
+    return wav, text
+
+
+def _load_indicf5():
+    global _INDICF5
+    with _INDICF5_LOCK:
+        if _INDICF5 is None:
+            from transformers import AutoModel
+            _INDICF5 = AutoModel.from_pretrained("ai4bharat/IndicF5", trust_remote_code=True)
+        return _INDICF5
+
+
+def _te_clone_synth(text, name, path):
+    import numpy as np
+    import soundfile
+    model = _load_indicf5()
+    ref_wav, ref_text = _te_ref(name)
+    with _INDICF5_LOCK:                   # one sentence at a time
+        audio = model(text, ref_audio_path=ref_wav, ref_text=ref_text)
+    if getattr(audio, "dtype", None) == np.int16:
+        audio = audio.astype(np.float32) / 32768.0
+    soundfile.write(path, np.array(audio, dtype=np.float32), 24000)
+
+
+def prewarm_clone():
+    """Load the voice model for the current language in the background so the first sentence is not slow."""
+    if LANG.startswith("te"):
+        if _INDICF5 is None and not _TE_BROKEN[0] and any(p[0].startswith(TE_CLONE_PREFIX) for p in TE_PROFILES.values()):
+            threading.Thread(target=lambda: _safe(_load_indicf5), daemon=True).start()
+        return
+    if _XTTS is None and not _CLONE_BROKEN[0] and any(p[0].startswith(CLONE_PREFIX) for p in PROFILES.values()):
+        threading.Thread(target=lambda: _safe(_load_xtts), daemon=True).start()
 
 
 async def _synth(text, voice, pitch, rate, path):
@@ -200,6 +360,7 @@ def prewarm():
     """Start the player in the background so the first sentence has no start-up delay."""
     if sys.platform == "win32":
         threading.Thread(target=lambda: _safe(_PS_PLAYER.start), daemon=True).start()
+    prewarm_clone()
 
 
 def _safe(fn):
@@ -284,7 +445,47 @@ def split_sentences(text, min_len=16, max_len=220):
 
 
 def _synth_file(text, voice, pitch, rate):
-    """edge-tts -> temp mp3, with one retry. Returns the path, or raises."""
+    """Cloned voice (XTTS, wav) or edge-tts (mp3, with one retry). Returns the path, or raises."""
+    if voice.startswith(TE_CLONE_PREFIX):
+        if not _TE_BROKEN[0]:
+            fd, path = tempfile.mkstemp(suffix=".wav")
+            os.close(fd)
+            try:
+                t0 = time.time()
+                _te_clone_synth(text, voice[len(TE_CLONE_PREFIX):], path)
+                if os.path.getsize(path) > 0:
+                    print(f"  [voice] Telugu cloned voice made {len(text)} characters in {time.time() - t0:.1f}s")
+                    return path
+                raise RuntimeError("empty audio")
+            except Exception as e:
+                if _INDICF5 is None or isinstance(e, (FileNotFoundError, ValueError)):
+                    _TE_BROKEN[0] = True      # model or sample problem: stop trying until the app is restarted
+                _warn(f"Telugu cloned voice failed ({type(e).__name__}: {e}); using the Mohan voice instead.")
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        voice, pitch, rate = TE_CLONE_FALLBACK
+    if voice.startswith(CLONE_PREFIX):
+        if not _CLONE_BROKEN[0]:
+            fd, path = tempfile.mkstemp(suffix=".wav")
+            os.close(fd)
+            try:
+                t0 = time.time()
+                _clone_synth(text, voice[len(CLONE_PREFIX):], path)
+                if os.path.getsize(path) > 0:
+                    print(f"  [voice] cloned voice made {len(text)} characters in {time.time() - t0:.1f}s")
+                    return path
+                raise RuntimeError("empty audio")
+            except Exception as e:
+                if _XTTS is None:         # the model itself could not load: stop trying this session
+                    _CLONE_BROKEN[0] = True
+                _warn(f"cloned voice failed ({type(e).__name__}: {e}); using the Guy voice instead.")
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        voice, pitch, rate = CLONE_FALLBACK
     last = None
     for _ in range(2):
         fd, path = tempfile.mkstemp(suffix=".mp3")
@@ -314,9 +515,9 @@ def speak_as(label, text, fallback=None):
     text = clean_for_speech(text)
     if not text:
         return
-    chunks = split_sentences(text)
     te = LANG.startswith("te")
     voice, pitch, rate = _profile(label)
+    chunks = split_sentences(text, min_len=CLONE_MIN_CHUNK if voice.startswith((CLONE_PREFIX, TE_CLONE_PREFIX)) else 16)
     q = queue.Queue(maxsize=2)
     prewarm()
 
