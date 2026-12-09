@@ -88,3 +88,7 @@ ironman_te_test*.wav
 *_VOICE.mp3
 HULK_VOICE.mp3
 venv_backup.txt
+
+IRONMAN_VOICE_*
+ironman_test*.wav
+t.mp3
