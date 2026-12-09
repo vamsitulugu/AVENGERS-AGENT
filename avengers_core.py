@@ -1448,7 +1448,8 @@ ADDRESS_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay|yo)\W+)?(?:(?P<strong>" + _AD
 
 
 _FUZZY_NAMES = {"ironman": "IRON_MAN", "captainamerica": "CAPTAIN", "captain": "CAPTAIN", "spiderman": "SPIDER_MAN",
-                "hulk": "HULK", "blackwidow": "BLACK_WIDOW"}
+                "hulk": "HULK", "blackwidow": "BLACK_WIDOW",
+                "widow": "BLACK_WIDOW", "natasha": "BLACK_WIDOW", "spidey": "SPIDER_MAN", "tony": "IRON_MAN"}
 _GREET_TOK = re.compile(r"^(?:h+i+|h+e+y+|h+e+l+o+|ok|okay|yo)$", re.I)
 
 
