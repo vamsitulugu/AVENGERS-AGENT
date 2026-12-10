@@ -12,6 +12,7 @@ Free and local: tkinter ships with Python, nothing extra to install.
 """
 import os
 import queue
+from team import voice_rules
 import re
 import sys
 import threading
@@ -58,6 +59,8 @@ class App:
         self.root = root
         self.q = queue.Queue()
         self.jobs = queue.Queue()
+        voice_rules.ON_ASK = lambda p: self.q.put(("delask", p))
+        voice_rules.ON_DONE = lambda: self.q.put(("deldone",))
         self.chat_log = []
         self.forced = None
         self.busy = False
@@ -226,7 +229,7 @@ class App:
         if self.talk_var.get():
             self.voice_var.set(True)
             core.VOICE_ON = True
-            self._write("Talk mode on: just speak. After each answer I listen again. Say 'stop listening' to end.\n", "dim")
+            self._write("Talk mode on: say 'Hey Avengers' or a hero's name first. Say 'stop listening' to end.\n", "dim")
             if not self.busy:
                 self._mic()
         else:
@@ -355,7 +358,25 @@ class App:
             return
         self._submit_job(("mic",))
 
+    def _delete_popup(self, p):
+        self._close_delete_popup()
+        w = self.del_popup = tk.Toplevel(self.root)
+        w.title("AVENGERS needs your permission")
+        w.attributes("-topmost", True)
+        tk.Label(w, text=f"Move this to the Recycle Bin?\n\n{p['path']}", wraplength=460, padx=16, pady=12).pack()
+        for label, yes in (("Yes, remove", True), ("No, keep it", False)):
+            tk.Button(w, text=label, width=14, command=lambda y=yes: self._submit_job(
+                ("fn", lambda: print("  " + voice_rules.decide(p["id"], y))))).pack(side="left", expand=True, pady=(0, 12))
+
+    def _close_delete_popup(self):
+        if getattr(self, "del_popup", None):
+            self.del_popup.destroy()
+            self.del_popup = None
+
     def _do_mic(self):
+        voice_rules.ON_ASK = lambda p: self.q.put(("delask", p))
+        voice_rules.ON_DONE = lambda: self.q.put(("deldone",))
+        talk = self.talk_var.get()
         stream = None
         try:
             stream, read_block = core._open_mic()
@@ -364,16 +385,23 @@ class App:
             noise = core._calibrate(read_block)
             try:
                 import winsound
-                winsound.Beep(900, 120)
+                if not talk:
+                    winsound.Beep(900, 120)
             except Exception:
                 pass
             self.q.put(("status", "mic", "listening - speak now"))
             audio = core.record_utterance(read_block, wait_seconds=8, noise_level=noise)
             if audio is None:
-                self.q.put(("out", "  Heard nothing. Try again, closer and a little louder.\n"))
+                if not talk:
+                    self.q.put(("out", "  Heard nothing. Try again, closer and a little louder.\n"))
                 return
             heard = core.transcribe(audio)
             cmd = core.parse_wake(heard)
+            if talk:   # hands-free: only act when called, or shortly after you were just talking to us
+                called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
+                if not (called or voice_rules.waiting() or time.time() < getattr(self, "awake_until", 0)):
+                    return
+                self.awake_until = time.time() + 30
             if cmd:
                 heard = cmd
             if not heard:
@@ -476,6 +504,10 @@ class App:
                     item[2]["ok"] = messagebox.askyesno("AVENGERS needs your permission", item[1] + "\n\nAllow?", parent=self.root)
                     self._write("  -> allowed\n" if item[2]["ok"] else "  -> denied\n", "ok" if item[2]["ok"] else "bad")
                     item[3].set()
+                elif kind == "delask":
+                    self._delete_popup(item[1])
+                elif kind == "deldone":
+                    self._close_delete_popup()
                 elif kind == "approvals":
                     self.approvals.update(item[1])
                 elif kind == "panels":

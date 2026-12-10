@@ -1,0 +1,44 @@
+import tempfile, unittest
+from pathlib import Path
+from unittest import mock
+from team import voice_rules as vr
+
+
+class VoiceRules(unittest.TestCase):
+    def setUp(self):
+        vr.PENDING = vr.ALARM = None
+        self.dir = Path(tempfile.mkdtemp())
+        (self.dir / "old stuff").mkdir()
+        self.removed = []
+        for name, new in (("roots", lambda: [self.dir]), ("recycle", self.removed.append), ("_stopped", lambda: False)):
+            p = mock.patch.object(vr, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_alarm_asks_morning_or_evening(self):
+        self.assertEqual(vr.handle("please add gym timing for me at 5 o'clock and set an alarm")[0], "SAY")
+        self.assertEqual(vr.handle("evening"), ("ALARM", ("gym", "5pm", "once")))
+
+    def test_other_commands_pass_through(self):
+        for s in ("add task call Ravi", "delete task 3", "remove reminder 1", "delete flashcard 3"):
+            self.assertIsNone(vr.handle(s), s)
+
+    def test_delete_needs_a_clear_yes(self):
+        vr.handle("can you please delete the folder old stuff")
+        vr.handle("yes")
+        self.assertEqual(self.removed, [])
+        vr.handle("Yes, you can remove that.")
+        self.assertEqual(self.removed, [self.dir / "old stuff"])
+
+    def test_no_or_other_speech_keeps_it(self):
+        for answer in ("no", "what time is it"):
+            vr.handle("delete old stuff folder")
+            vr.handle(answer)
+            vr.handle("yes remove it")
+        self.assertEqual(self.removed, [])
+
+    def test_stop_blocks_delete(self):
+        with mock.patch.object(vr, "_stopped", lambda: True):
+            vr.handle("delete old stuff folder")
+            vr.handle("yes remove it")
+        self.assertEqual(self.removed, [])

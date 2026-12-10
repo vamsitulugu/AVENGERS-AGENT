@@ -1007,16 +1007,19 @@ _ALL_RE = re.compile(r"\b(all|everyone|every one|each|assemble)\b", re.I)
 _SAYHI_RE = re.compile(r"\b(hi|hello|hey|greet|introduce|respond|roll ?call|assemble|present yourselves?|one by one)\b", re.I)
 _NOT_ROLL = re.compile(r"\b(open|close|type|files?|folders?|organi[sz]e|research|search|tasks?|notes?|clipboard|battery|ram|cpu|notepad|write)\b", re.I)
 ROLL_LINES = [
-    ("IRON_MAN", "Hey boss! Iron Man here, suited up and ready."),
-    ("CAPTAIN", "Hello boss. Captain America reporting for duty."),
-    ("SPIDER_MAN", "Hey boss! Spider-Man here, your friendly neighborhood helper!"),
-    ("HULK", "Hulk say hi, boss! Hulk ready to help."),
-    ("BLACK_WIDOW", "Hello boss. Black Widow here. Just say the word."),
+    ("IRON_MAN", "Hi boss, this is Iron Man."),
+    ("CAPTAIN", "Hello boss, Captain America here."),
+    ("SPIDER_MAN", "Hi boss, this is Spider-Man."),
+    ("HULK", "Hi boss, this is Hulk."),
+    ("BLACK_WIDOW", "Hello boss, Black Widow here."),
+    ("IRON_MAN", "What can we do for you, boss?"),
 ]
 
 
 def is_rollcall(text):
     t = text.strip()
+    if re.match(r"^\W*(?:gather(?: up| the team)?|assemble|team assemble)\W*$", t, re.I):
+        return True
     if re.match(r"^\W*(?:hi+|hello+|hey+)\W+(?:all\W+)?(?:avengers|everyone|heroes|team)\W*$", t, re.I):
         return True
     return bool(_ALL_RE.search(t) and _SAYHI_RE.search(t) and re.search(r"\b(avengers|heroes|you|everyone|all)\b", t, re.I)
@@ -1750,6 +1753,8 @@ def run_request(text, chat_log, forced=None):
     emit("request", label=None)
     text = _NOTEPAD_FIX.sub("notepad", text)   # "note pad" = notepad
     addr = None
+    from team import voice_rules
+    text = re.sub(r"^\W*(hey|hi|ok|okay)\W+(peter|tony|bruce|steve|natasha)\b[\s,]*", r"\1 \2, ", text, flags=re.I)
     if not forced:
         pa = parse_address(text)
         if pa:
@@ -1769,6 +1774,19 @@ def run_request(text, chat_log, forced=None):
                 return
     try:
         if not forced:
+            vr = voice_rules.handle(text)
+            if vr:
+                label = addr or "CAPTAIN"
+                emit("route", label=label)
+                if vr[0] == "ALARM":
+                    run_fast([("CAPTAIN", "reminder_add", {"text": vr[1][0], "time": vr[1][1], "repeat": vr[1][2]})], text, chat_log)
+                else:
+                    print(paint(f"\n[{SPECIALISTS[label]['title']}] (rule)", SPECIALISTS[label]["color"]) + "\n  " + vr[1])
+                    if VOICE_ON:
+                        say(label, vr[1])
+                    LAST_OK = True
+                    emit("idle")
+                return
             if _confirm_pending(text, chat_log):
                 return
             if not addr and is_rollcall(text):
