@@ -1558,7 +1558,8 @@ WAKE_STRONG = {"avengers", "avenger", "avenges", "avangers", "avanger", "evenger
 WAKE_WEAK = {"even", "ivan", "evans'", "heavengers", "he"}  # only accepted after hey / hi / ok
 GREETINGS = {"hey", "hi", "hello", "ok", "okay", "yo"}
 WHISPER_HINT = ("Hey Avengers. Iron Man, Captain America, Spider-Man, Hulk, Black Widow. Delete the folder test1 "
-                "on my desktop. Set an alarm at 5 o'clock in the evening. Open notepad. List my tasks.")
+                "on my desktop. Set an alarm at 5 o'clock in the evening. Add gym alarm at 6 in the evening. "
+                "List my reminders. Remove reminder 1. Complete task 12. Open notepad. List my tasks.")
 
 
 FILLERS = {"yeah", "yes", "so", "please", "um", "uh", "well", "and", "now", "then", "alright"}
@@ -1774,7 +1775,8 @@ def run_request(text, chat_log, forced=None):
     global LAST_OK
     LAST_OK = False
     emit("request", label=None)
-    text = spoken_numbers(_NOTEPAD_FIX.sub("notepad", text))   # "note pad" = notepad
+    from team.mishear import fix_misheard
+    text = spoken_numbers(fix_misheard(_NOTEPAD_FIX.sub("notepad", text)))   # "note pad" = notepad; Jim alarum = gym alarm
     addr = None
     from team import voice_rules
     text = re.sub(r"^\W*(hey|hi|ok|okay)\W+(peter|tony|bruce|steve|natasha)\b[\s,]*", r"\1 \2, ", text, flags=re.I)
@@ -1838,6 +1840,17 @@ def run_request(text, chat_log, forced=None):
                     else:
                         print(paint(f"  ({SPECIALISTS[addr]['title']} has no tool for that, so {SPECIALISTS[calls[0][0]]['title']} takes it.)", "90"))
                 run_fast(calls, text, chat_log)
+                return
+            from team.mishear import unclear
+            ask = unclear(text)
+            if ask:   # a garbled alarm / reminder / task command: ask again, never let the model guess a tool or a path
+                label = addr or (FOLLOWUP[0] if FOLLOWUP[0] and time.time() - FOLLOWUP[1] < 120 else "CAPTAIN")
+                emit("route", label=label)
+                print(paint(f"\n[{SPECIALISTS[label]['title']}] (rule)", SPECIALISTS[label]["color"]) + "\n  " + ask)
+                if VOICE_ON:
+                    say(label, ask)
+                LAST_OK = True
+                emit("idle")
                 return
         fl, ft = FOLLOWUP
         if forced:

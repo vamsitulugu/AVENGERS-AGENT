@@ -1,0 +1,38 @@
+"""Phase 8g: repair words the speech model usually mishears, and refuse to let the AI model guess an unclear action."""
+import re
+
+_GYM = r"(?:jim|gim|gem|jym|jem|gin)"
+_ALARM_WORD = r"(?:alarm|alarum|alarem|alarom|timing|timings|reminder|remainder)"
+
+
+def fix_misheard(text):
+    """'add Jim alarum at 5' -> 'add gym alarm at 5'; 'remove remainder 1' -> 'remove reminder 1';
+    'complete task2 wheel' -> 'complete task 12'. Only words that are almost never meant literally here."""
+    t = text
+    t = re.sub(r"\b(?:alarum|alarem|alarom|alaram)\b", "alarm", t, flags=re.I)
+    t = re.sub(r"\b(?:remainder|re-?minder|remind her|remind them)s?\b",
+               lambda m: "reminders" if m.group(0).lower().endswith("s") and not m.group(0).lower().endswith("her") else "reminder",
+               t, flags=re.I)
+    t = re.sub(r"\b" + _GYM + r"(?=\s+" + _ALARM_WORD + r"\b)", "gym", t, flags=re.I)
+    t = re.sub(r"\b(add|set|put|create)\s+" + _GYM + r"(?=\s+(?:at|for|timing|alarm|reminder)\b)", r"\1 gym", t, flags=re.I)
+    t = re.sub(r"\b(task|reminder|alarm|card)(\d+)\b", r"\1 \2", t, flags=re.I)                 # task2 -> task 2
+    t = re.sub(r"\b(task|reminder|alarm|card)\s+2\s+(?:wheel|welve|twelf|twelve)\b", r"\1 12", t, flags=re.I)   # "2 wheel" = twelve
+    t = re.sub(r"\b((?:remove|delete|cancel|complete|finish|done with)\s+(?:task|reminder|alarm)(?:\s+number)?)\s+(to|too|for|fore|tree|free)\b",
+               lambda m: f"{m.group(1)} " + {"to": "2", "too": "2", "for": "4", "fore": "4", "tree": "3", "free": "3"}[m.group(2).lower()],
+               t, flags=re.I)
+    return t
+
+
+def unclear(text):
+    """If the sentence is clearly an alarm / reminder / task action that the strict rules could not read,
+    return a short question to ask instead of sending it to the AI model (which invents tools and file paths)."""
+    low = re.sub(r"[,.!?]", " ", text.lower())
+    low = " ".join(low.split())
+    if re.search(r"\b(?:add|set|put|create|schedule)\b.*\b(?:alarm|reminder|timing)\b", low) \
+            or re.search(r"\b(?:alarm|reminder)\b.*\bat\b", low):
+        return "I did not catch that, boss. Say it like this: add gym alarm at 6 in the evening."
+    if re.match(r"^(?:complete|finish|tick off|mark|done with)\b.*\b(?:task|reminder)\b", low):
+        return "I did not catch the number, boss. Say it like this: complete task 12."
+    if re.match(r"^(?:remove|delete|cancel)\b.*\b(?:task|reminder|alarm)\b", low):
+        return "I did not catch the number, boss. Say it like this: remove reminder 1."
+    return None
