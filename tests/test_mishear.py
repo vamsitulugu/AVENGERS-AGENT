@@ -36,6 +36,14 @@ class Mishear(unittest.TestCase):
         self.assertIsNone(unclear("who is Spider-Man"))
         self.assertIsNone(unclear("open notepad"))
 
+    def test_chatter_is_not_a_command(self):
+        from team.mishear import is_command
+        for s in ("Put a flashlight on the background.", "I'll leave you alone.", "Understood. Let me know if you need help"):
+            self.assertFalse(is_command(s), s)
+        for s in ("add gym alarm at 6 in the evening", "list my reminders", "remove reminder 1", "add Jim alarum at 5",
+                  "complete task twelve", "I drank 2 glasses of water"):
+            self.assertTrue(is_command(s), s)
+
 
 if __name__ == "__main__":
     unittest.main()

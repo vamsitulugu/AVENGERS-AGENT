@@ -36,3 +36,13 @@ def unclear(text):
     if re.match(r"^(?:remove|delete|cancel)\b.*\b(?:task|reminder|alarm)\b", low):
         return "I did not catch the number, boss. Say it like this: remove reminder 1."
     return None
+
+
+def is_command(text):
+    """True if the strict rules understand this sentence. Used in hands-free mode: if nobody called a hero by name,
+    only real commands are acted on, so room noise and the agent's own voice never reach the AI model."""
+    import avengers_core as core
+    from team import voice_rules
+    t = core.spoken_numbers(fix_misheard(text))
+    return bool(core.fast_command(t) or voice_rules._alarm_request(t) or unclear(t)
+                or re.match(r"\W*(?:delete|remove)\s+(?:the\s+)?(?:folder|file)\b", t, re.I))

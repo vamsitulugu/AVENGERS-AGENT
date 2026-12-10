@@ -355,8 +355,9 @@ class App:
 
     # ------------------------------------------------------------ mic
     def _mic(self):
-        if self.busy:
-            return
+        if self.busy or getattr(self, "_mic_job", False):
+            return   # one listener at a time: two queued mic jobs made it hear its own voice
+        self._mic_job = True
         self._submit_job(("mic",))
 
     def _preload_speech(self):
@@ -388,6 +389,7 @@ class App:
         stream = None
         try:
             stream, read_block = core._open_mic()
+            core._flush(stream)   # drop audio from while the agent was speaking
             self.q.put(("status", "mic", "loading speech model..."))
             core._load_whisper()
             if getattr(self, "noise", None) is None:
@@ -415,8 +417,10 @@ class App:
                 called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
                 if not (called or voice_rules.waiting() or time.time() < getattr(self, "awake_until", 0)):
                     return
-                if not (called or voice_rules.waiting() or len(heard.split()) > 2 or core.fast_command(heard)
+                from team.mishear import is_command
+                if not (called or voice_rules.waiting() or is_command(heard)
                         or re.match(r"\W*(?:gather|assemble|yes|no)\b", heard, re.I)):
+                    self.q.put(("out", f"  (ignored, not a command: {heard[:60]})\n"))   # chatter never reaches the AI model
                     return
                 self.awake_until = time.time() + 30
             if cmd:
@@ -431,6 +435,7 @@ class App:
             if talk:
                 self.q.put(("talkoff",))
         finally:
+            self._mic_job = False
             if stream is not None:
                 try:
                     stream.stop(); stream.close()
@@ -557,7 +562,7 @@ class App:
                         self._set_busy(False)
                         self.entry.focus_set()
                         if self.talk_var.get():   # keep the conversation going: listen again after the answer
-                            self.root.after(500, lambda: self.talk_var.get() and not self.busy and self._mic())
+                            self.root.after(900, lambda: self.talk_var.get() and not self.busy and self._mic())
         except queue.Empty:
             pass
         self.root.after(50, self._poll)
