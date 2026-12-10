@@ -143,9 +143,43 @@ def _kokoro_synth(text, label, path):
     soundfile.write(path, np.concatenate(parts).astype("float32"), SAMPLE_RATE)
 
 
+# ------------------------------------------------------------------ instant voice (built into Windows, offline)
+# Default. For the slower, more natural voices set  AVENGERS_VOICE_ENGINE=natural
+FAST = os.environ.get("AVENGERS_VOICE_ENGINE", "fast").lower() != "natural" and sys.platform == "win32"
+_SAPI_RATE = {"IRON_MAN": 2, "CAPTAIN": 0, "SPIDER_MAN": 3, "HULK": -2, "BLACK_WIDOW": 1, "CHAT": 1}
+_SAPI_SCRIPT = r"""
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+  try {
+    $rate, $gender, $b64 = $line.Split('|')
+    $s.SelectVoiceByHints($gender)
+    $s.Rate = [int]$rate
+    $s.Speak([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)))
+  } catch {}
+  [Console]::Out.WriteLine('DONE'); [Console]::Out.Flush()
+}
+"""
+_SAPI = [None]
+
+
+def _sapi_speak(label, text):
+    """One PowerShell process stays open, so there is no start-up delay per sentence. Blocks until spoken."""
+    import base64
+    p = _SAPI[0]
+    if p is None or p.poll() is not None:
+        p = _SAPI[0] = subprocess.Popen(["powershell", "-NoProfile", "-Command", _SAPI_SCRIPT], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    gender = "Female" if label == "BLACK_WIDOW" else "Male"
+    p.stdin.write(f"{_SAPI_RATE.get(label, 1)}|{gender}|{base64.b64encode(text.encode('utf-8')).decode()}\n")
+    p.stdin.flush()
+    if p.stdout.readline().strip() != "DONE":
+        raise RuntimeError("Windows voice stopped")
+
+
 def prewarm_kokoro():
     """Load Kokoro in the background (and warm it up) so the first sentence is not slow."""
-    if LANG.startswith("te") or _KOKORO_BROKEN[0]:
+    if FAST or LANG.startswith("te") or _KOKORO_BROKEN[0]:
         return
 
     def load():
@@ -403,6 +437,15 @@ def speak_as(label, text, fallback=None):
     if not text:
         return
     te = LANG.startswith("te")
+    if FAST and not te:
+        with _PLAY_LOCK:
+            try:
+                _sapi_speak(label, text[:400])
+            except Exception as e:
+                _warn(f"Windows voice failed ({e})")
+                if fallback:
+                    fallback(text)
+        return
     chunks = split_sentences(text, min_len=16)
     q = queue.Queue(maxsize=3)
     prewarm()

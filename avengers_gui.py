@@ -59,6 +59,7 @@ class App:
         self.root = root
         self.q = queue.Queue()
         self.jobs = queue.Queue()
+        threading.Thread(target=self._preload_speech, daemon=True).start()
         voice_rules.ON_ASK = lambda p: self.q.put(("delask", p))
         voice_rules.ON_DONE = lambda: self.q.put(("deldone",))
         self.chat_log = []
@@ -358,6 +359,12 @@ class App:
             return
         self._submit_job(("mic",))
 
+    def _preload_speech(self):
+        try:
+            core._load_whisper()
+        except Exception:
+            pass   # the mic button reports the problem
+
     def _delete_popup(self, p):
         self._close_delete_popup()
         w = self.del_popup = tk.Toplevel(self.root)
@@ -383,7 +390,9 @@ class App:
             stream, read_block = core._open_mic()
             self.q.put(("status", "mic", "loading speech model..."))
             core._load_whisper()
-            noise = core._calibrate(read_block)
+            if getattr(self, "noise", None) is None:
+                self.noise = min(core._calibrate(read_block), 0.015)
+            noise = self.noise
             try:
                 import winsound
                 if not talk:
@@ -396,7 +405,9 @@ class App:
                 if not talk:
                     self.q.put(("out", "  Heard nothing. Try again, closer and a little louder.\n"))
                 return
+            t0 = time.time()
             heard = core.transcribe(audio)
+            took = time.time() - t0
             cmd = core.parse_wake(heard)
             if talk and re.fullmatch(r"\W*(?:beep\W*)+|\W*(?:you|thank you|thanks for watching|hmm|uh|um)\W*", heard, re.I):
                 return   # background noise
@@ -410,6 +421,7 @@ class App:
             if not heard:
                 self.q.put(("out", "  Heard nothing clear. Try again.\n"))
                 return
+            self.q.put(("out", f"  (speech to text took {took:.1f}s)\n"))
             self.q.put(("heard", heard))
         except Exception as e:
             self.q.put(("out", f"ERROR: {type(e).__name__}: {e}\n"))

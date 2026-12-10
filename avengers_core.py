@@ -1339,8 +1339,7 @@ def present(label, how, user_text, reply, actions, chat_log):
             import avengers_voice
             global FOLLOWUP
             ok = not actions or all(a[2] for a in actions)
-            quiet = how.startswith("voice rule") and all(a[0].startswith(("routine_", "list_", "water_", "sleep_", "med_", "expense_",
-                                                           "daily_", "flashcard_", "reminder_", "doc_")) for a in actions)
+            quiet = how.startswith("voice rule")
             if label != "CHAT" and actions and not quiet:   # a hero did real work: he talks to you about it, live, and asks what next
                 line = avengers_voice.persona_line(label, user_text, _speakable(reply), ok, _fast_call, acked=bool(_ACKED.get(label)),
                                             tools=[a[0] for a in actions])
@@ -1547,7 +1546,7 @@ def respond(label, how, user_text, chat_log):
 # ============================================================== VOICE
 # Free and offline: faster-whisper (speech to text) + the built-in Windows voice (text to speech).
 # Say "Avengers, <command>". Risky actions still ask y/N on the KEYBOARD, never by voice.
-WHISPER_MODEL = os.environ.get("AVENGERS_WHISPER", "small.en")
+WHISPER_MODEL = os.environ.get("AVENGERS_WHISPER", "base.en")
 SAMPLE_RATE = 16000
 BLOCK_SECONDS = 0.1
 _whisper = None
@@ -1556,8 +1555,8 @@ WAKE_STRONG = {"avengers", "avenger", "avenges", "avangers", "avanger", "evenger
                "avengerz", "vengers", "avendgers", "evan", "evans", "avengerss", "avengers'"}
 WAKE_WEAK = {"even", "ivan", "evans'", "heavengers", "he"}  # only accepted after hey / hi / ok
 GREETINGS = {"hey", "hi", "hello", "ok", "okay", "yo"}
-WHISPER_HINT = ("Avengers, open notepad. Avengers, how much RAM am I using? Avengers, list my tasks. "
-                "Avengers, organize my downloads. Avengers, research Python. Avengers, stop listening.")
+WHISPER_HINT = ("Hey Avengers. Iron Man, Captain America, Spider-Man, Hulk, Black Widow. Delete the folder test1 "
+                "on my desktop. Set an alarm at 5 o'clock in the evening. Open notepad. List my tasks.")
 
 
 FILLERS = {"yeah", "yes", "so", "please", "um", "uh", "well", "and", "now", "then", "alright"}
@@ -1600,7 +1599,7 @@ def record_utterance(read_block, max_seconds=15.0, wait_seconds=None, noise_leve
     thr = max(0.02, (noise_level or 0.004) * 4.5)
     pre, chunks = [], []
     speaking, silent_blocks, started = False, 0, time.time()
-    end_silence = int(0.9 / BLOCK_SECONDS)
+    end_silence = int(0.6 / BLOCK_SECONDS)
     while True:
         block = read_block()
         level = float(np.sqrt(np.mean(np.square(block)))) if len(block) else 0.0
@@ -1620,6 +1619,14 @@ def record_utterance(read_block, max_seconds=15.0, wait_seconds=None, noise_leve
 
 
 def _load_whisper():
+    with _WHISPER_LOCK:
+        return _load_whisper_once()
+
+
+_WHISPER_LOCK = threading.Lock()
+
+
+def _load_whisper_once():
     global _whisper
     if _whisper is None:
         try:
@@ -1627,13 +1634,17 @@ def _load_whisper():
         except ImportError:
             raise RuntimeError("Voice packages missing. Run:  pip install faster-whisper sounddevice numpy")
         print(paint(f"  Loading speech model '{WHISPER_MODEL}' (first run downloads about 150 MB)...", "90"))
-        _whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=4)
+        opts = {"device": "cpu", "compute_type": "int8", "cpu_threads": min(8, os.cpu_count() or 4)}
+        try:   # already downloaded: load straight from disk, no internet check
+            _whisper = WhisperModel(WHISPER_MODEL, local_files_only=True, **opts)
+        except Exception:
+            _whisper = WhisperModel(WHISPER_MODEL, **opts)
     return _whisper
 
 
 def transcribe(audio) -> str:
     segments, _info = _load_whisper().transcribe(
-        audio, language="en", beam_size=3, vad_filter=False, condition_on_previous_text=False,
+        audio, language="en", beam_size=1, vad_filter=False, condition_on_previous_text=False,
         initial_prompt=WHISPER_HINT, temperature=0.0)
     parts = []
     for seg in segments:
