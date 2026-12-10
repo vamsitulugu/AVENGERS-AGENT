@@ -12,7 +12,7 @@ export const TEAM = {
   deskTop: 1.4,    // height of the desk top above the platform
   panelUp: 2.55,   // height of each glass screen's centre above the platform (it stands on the desk)
   panelFront: 1.65, // how far each screen stands in FRONT of its character. Keep radius + panelFront = 8.25 so the desk, keyboards and screens stay put when you move the characters
-  panelW: 3.4,     // screen width (the gap between neighbouring screens on the desk is about 9 m)
+  panelW: 4.0,     // screen width (the gap between neighbouring screens on the desk is about 9 m)
 };
 // Order around the circle (seen from above, left to right across the front): Iron Man, Captain America, Spider-Man (back), Hulk, Black Widow.
 export const slot = (i) => {

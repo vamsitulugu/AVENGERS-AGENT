@@ -4,14 +4,14 @@ import { buildResearch } from './research.js';
 import { createBoards } from './boards.js';
 import { createInteract, STATION_KEYS, addCharacterViews } from './interact.js?v=10';
 import { buildRacks, updateRacks } from './racks.js';
-import { buildCommand, updateCommand } from './command.js?v=12';
+import { buildCommand, updateCommand } from './command.js?v=13';
 import { buildLighting } from './lighting.js';
 import { createCamera, VIEWS } from './camera.js?v=10';
 import { updateScreens } from './screens.js';
 import { createLive } from './live.js';
 import { createAvatars, HEIGHTS } from './avatars.js?v=11';
 import { createQuality } from './quality.js';
-import { createHolos } from './holo.js?v=12';
+import { createHolos } from './holo.js?v=13';
 import { AGENT_META, IDS } from './livestate.js';
 try {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });

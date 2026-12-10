@@ -18,6 +18,8 @@ import urllib.request
 PORT = int(os.environ.get("AVENGERS_LAB_PORT", "8765"))
 AGENTS = ("IRON_MAN", "CAPTAIN", "SPIDER_MAN", "HULK", "BLACK_WIDOW", "CHAT")
 LOG_LEN = 8
+CHAT_LEN = 80      # chat lines kept for the hologram screens
+PANEL_MAX = 3000   # tasks / memory text sent to the lab (the lab accepts at most 16 KB per message)
 _MAX = 120
 
 
@@ -38,6 +40,15 @@ class LabState:
         self.plan = None
         self.agents = {a: {"status": "idle", "detail": ""} for a in AGENTS}
         self.log = []
+        self.chat = []        # [{label, k: you|bot|sys, text}] shown on each character's hologram screen
+        self.tasks = ""
+        self.memory = ""
+        self.approvals = None  # {online, stopped, pending: [str], running: [str]}
+        self.pending_you = ""  # what you typed; it goes to whichever hero gets picked
+
+    def _add_chat(self, label, k, text):
+        if label in self.agents and label != "CHAT" and text:
+            self.chat = (self.chat + [{"label": label, "k": k, "text": _s(text, 600)}])[-CHAT_LEN:]
 
     def _focus(self, label, status, detail):
         label = label if label in self.agents else None
@@ -51,6 +62,31 @@ class LabState:
         info = info if isinstance(info, dict) else {}
         label, kind = info.get("label"), _s(kind, 24)
         with self._lock:
+            if kind == "you":
+                self.pending_you = _s(info.get("text"), 600)
+                self.seq += 1
+                return
+            if kind in ("route", "thinking", "tool", "step") and self.pending_you and label:
+                self._add_chat(label, "you", self.pending_you)
+                self.pending_you = ""
+            if kind == "chat":
+                self._add_chat(label, _s(info.get("k"), 4) or "bot", info.get("text"))
+                self.seq += 1
+                return
+            if kind == "panels":
+                self.tasks, self.memory = _s(info.get("tasks"), PANEL_MAX), _s(info.get("memory"), PANEL_MAX)
+                self.seq += 1
+                return
+            if kind == "approvals":
+                self.approvals = {"online": bool(info.get("online")), "stopped": bool(info.get("stopped")),
+                                  "pending": [_s(x, 160) for x in list(info.get("pending") or [])[:6]],
+                                  "running": [_s(x, 160) for x in list(info.get("running") or [])[:6]]}
+                self.seq += 1
+                return
+            if kind == "clear_chat":
+                self.chat = []
+                self.seq += 1
+                return
             if kind == "request":
                 self._focus("CHAT", "thinking", "routing")
             elif kind == "route":
@@ -83,7 +119,8 @@ class LabState:
     def snapshot(self):
         with self._lock:
             return {"seq": self.seq, "active": self.active, "status": self.status, "detail": self.detail,
-                    "plan": self.plan, "agents": self.agents, "log": self.log, "server_time": round(time.time(), 1)}
+                    "plan": self.plan, "agents": self.agents, "log": self.log, "chat": self.chat,
+                    "tasks": self.tasks, "memory": self.memory, "approvals": self.approvals, "server_time": round(time.time(), 1)}
 
 
 # ---- sender side (desktop window) ---------------------------------------------------------------
@@ -91,20 +128,43 @@ _q = queue.Queue(maxsize=200)
 _started = False
 _down_until = 0.0
 _start_lock = threading.Lock()
+_cache = {"chat": [], "panels": None, "approvals": None}
+_was_down = False
+
+
+def _post(kind, info):
+    body = json.dumps({"kind": kind, "info": info}, default=str).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/event", data=body, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=0.5).close()
+
+
+def _remember(kind, info):
+    if kind == "chat":
+        _cache["chat"] = (_cache["chat"] + [info])[-CHAT_LEN:]
+    elif kind == "clear_chat":
+        _cache["chat"] = []
+    elif kind in ("panels", "approvals"):
+        _cache[kind] = info
 
 
 def _worker():
-    global _down_until
+    global _down_until, _was_down
     while True:
         kind, info = _q.get()
         if time.time() < _down_until:
             continue
         try:
-            body = json.dumps({"kind": kind, "info": info}, default=str).encode()
-            req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/event", data=body, method="POST",
-                                         headers={"Content-Type": "application/json"})
-            urllib.request.urlopen(req, timeout=0.5).close()
+            if _was_down:  # the lab just (re)started: give it everything it missed
+                _was_down = False
+                for c in list(_cache["chat"]):
+                    _post("chat", c)
+                for k in ("panels", "approvals"):
+                    if _cache[k] is not None:
+                        _post(k, _cache[k])
+            _post(kind, info)
         except Exception:
+            _was_down = True
             _down_until = time.time() + 3  # lab not running: stop trying for a moment
 
 
@@ -116,6 +176,7 @@ def send(kind, info=None):
             if not _started:
                 threading.Thread(target=_worker, daemon=True).start()
                 _started = True
+        _remember(kind, info or {})
         _q.put_nowait((kind, info or {}))
     except Exception:
         pass

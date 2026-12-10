@@ -339,9 +339,36 @@ class App:
         self.text.config(state="normal")
         if tag is None:
             tag = self._tag_for(text)
+        self._to_lab(text, tag)
         self.text.insert("end", text, tag) if tag else self.text.insert("end", text)
         self.text.see("end")
         self.text.config(state="disabled")
+
+    @staticmethod
+    def _label_for_title(title):
+        for lb, spec in core.SPECIALISTS.items():
+            if spec["title"] == title:
+                return lb
+        return None
+
+    def _to_lab(self, text, tag):
+        """Mirror this character's lines to its hologram screen in the 3D lab (best effort)."""
+        try:
+            t = text.strip()
+            if not t or tag == "you":
+                return
+            m = re.match(r"AVENGERS \[([^\]]+)\]>\s*(.*)", t, re.S)
+            if m:
+                lb = self._label_for_title(m.group(1))
+                if lb:
+                    lab_bridge.send("chat", {"label": lb, "k": "bot", "text": m.group(2).strip()})
+                return
+            m = re.match(r"\[([^\]]+)\]", t)
+            lb = self._label_for_title(m.group(1)) if m else None
+            if lb:
+                lab_bridge.send("chat", {"label": lb, "k": "sys", "text": t})
+        except Exception:
+            pass
 
     @staticmethod
     def _tag_for(text):
@@ -387,6 +414,7 @@ class App:
         self.history.append(text)
         self.hist_pos = len(self.history)
         self._write(f"\nYou> {text}\n", "you")
+        lab_bridge.send("you", {"text": text})
         self._handle(text)
 
     def _handle(self, text):
@@ -415,6 +443,7 @@ class App:
             self._write(f"  Voice replies: {'on' if core.VOICE_ON else 'off'}\n", "dim")
         elif low == "/reset":
             self.chat_log.clear()
+            lab_bridge.send("clear_chat", {})
             self._write("  Conversation memory cleared.\n", "dim")
         elif low in ("/talk", "/listen", "/mictest"):
             self._write("  Use the Mic button here. (/talk, /listen and /mictest run in the terminal version.)\n", "dim")
@@ -624,9 +653,11 @@ class App:
                     self._close_delete_popup()
                 elif kind == "approvals":
                     self.approvals.update(item[1])
+                    self._approvals_to_lab(item[1])
                 elif kind == "panels":
                     self._fill(self.tasks_box, item[1])
                     self._fill(self.mem_box, item[2])
+                    lab_bridge.send("panels", {"tasks": (item[1] or "").strip(), "memory": (item[2] or "").strip()})
                 elif kind == "heard":
                     if self.talk_var.get() and core.STOP_ANY.search(item[1]) and len(item[1].split()) <= 8:
                         self.talk_var.set(False)
@@ -659,6 +690,16 @@ class App:
         except queue.Empty:
             pass
         self.root.after(50, self._poll)
+
+    @staticmethod
+    def _approvals_to_lab(snap):
+        try:
+            from computer_service.panel_logic import fmt_pending, fmt_running
+            pend = [" - ".join(x.strip() for x in fmt_pending(p).split("\n")[:1]) + "  (" + str(p.get("agent") or "agent") + ")" for p in snap.get("pending", [])]
+            run = [fmt_running(r) for r in snap.get("running", [])]
+            lab_bridge.send("approvals", {"online": snap.get("online", False), "stopped": snap.get("stopped", False), "pending": pend, "running": run})
+        except Exception:
+            pass
 
     def _send_after_mic(self):
         self._set_busy(False)
