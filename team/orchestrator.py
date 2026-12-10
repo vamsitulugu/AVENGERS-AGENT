@@ -5,6 +5,7 @@ import json
 import re
 
 MAX_STEPS = 5
+REPORT_LINES = 12          # lines of a step's real result shown in the report
 CONTEXT_CHARS = 700          # how much of earlier verified results the next agent sees
 WRITE_TOOLS = {"write_file": "path", "fs_write": "path", "fs_move": "dest", "fs_copy": "dest"}
 AGENTS = ("IRON_MAN", "CAPTAIN", "SPIDER_MAN", "HULK", "BLACK_WIDOW")
@@ -35,10 +36,16 @@ def parse_plan(text, allowed):
 
 
 def make_plan(core, goal):
-    """Captain asks the model for a plan; falls back to the rule-based splitter + router. Returns (steps, how)."""
-    prompt = ("You are Captain America, the team leader. Break the user's goal into 1 to %d steps. Each step is ONE simple "
-              "action for ONE teammate. Teammates:\n%s\nReply with ONLY a JSON list like "
-              '[{"agent":"BLACK_WIDOW","task":"research ..."}].' % (MAX_STEPS, _agent_menu(core)))
+    """Your own steps come first: if the goal already reads as 2+ steps ("..., then ..."), those steps are used
+    exactly as written and routed by the normal rules. Only a single long goal is sent to Captain to break up.
+    Returns (steps, how)."""
+    parts = core.split_plan(goal)
+    if len(parts) >= 2:
+        return [{"agent": core.route_by_rules(p) or "CAPTAIN", "task": p} for p in parts[:MAX_STEPS]], "your steps"
+    prompt = ("You are Captain America, the team leader. Break the user's goal into the FEWEST steps that do exactly what "
+              "was asked, at most %d. Do not add research, reminders, apps or anything the user did not ask for. "
+              "Each step is ONE simple action for ONE teammate. Teammates:\n%s\nReply with ONLY a JSON list like "
+              '[{"agent":"CAPTAIN","task":"add a task to buy milk"}].' % (MAX_STEPS, _agent_menu(core)))
     try:
         msg = core.call_model([{"role": "system", "content": prompt}, {"role": "user", "content": goal}], None)
         steps = parse_plan(msg.get("content", ""), set(AGENTS))
@@ -46,8 +53,7 @@ def make_plan(core, goal):
             return steps, "captain"
     except Exception:
         pass
-    parts = core.split_plan(goal) or [goal]
-    return [{"agent": core.route_by_rules(p) or "CAPTAIN", "task": p} for p in parts[:MAX_STEPS]], "rules"
+    return [{"agent": core.route_by_rules(goal) or "CAPTAIN", "task": goal}], "single step"
 
 
 def verify_step(actions, reply):
@@ -78,9 +84,12 @@ def build_report(goal, results, planned):
         lines.append(f"  {i}. [{'DONE' if r['ok'] else 'FAILED'}] {r['agent']}: {r['task']}")
         lines.append(f"       tools: {', '.join(a[0] for a in r['actions']) or 'none'}" + ("" if r["ok"] else f"  ({r['reason']})"))
         if r["ok"] and r["actions"]:
-            first = str(r["actions"][-1][3]).strip().splitlines()[0][:140] if str(r["actions"][-1][3]).strip() else ""
-            if first:
-                lines.append(f"       result: {first}")
+            out = str(r["actions"][-1][3]).strip().splitlines()
+            if out:
+                lines.append(f"       result: {out[0][:140]}")
+                lines += [f"         {x[:140]}" for x in out[1:REPORT_LINES]]
+                if len(out) > REPORT_LINES:
+                    lines.append(f"         ... ({len(out) - REPORT_LINES} more lines)")
     changed = [f for r in results for f in r["files"]]
     lines.append("Files changed: " + (", ".join(changed) if changed else "none"))
     left = [s for s in results[len(results):]]

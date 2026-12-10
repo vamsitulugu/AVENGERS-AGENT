@@ -923,15 +923,6 @@ def route(text):
     return route_with_model(text), "model"
 
 
-# Phase 4: student + daily-life tools and Captain's team mode (ADDED; nothing replaced). AVENGERS_TEAM=0 turns it off.
-if os.environ.get("AVENGERS_TEAM", "1") != "0":
-    try:
-        import team.life_tools as _life_tools
-        _life_tools.install(sys.modules[__name__])
-    except Exception as _team_err:  # never stops the agents from starting
-        print(f"  [team tools not loaded: {_team_err}]")
-
-
 # ----------------------------------------------------------- the model
 _FAST_WARNED = False
 
@@ -992,6 +983,15 @@ ACTION_HINT = re.compile(r"\b(open|close|launch|start|quit|type|write|list|show|
                          r"disk|memory|status|time|date|task|tasks|note|notes|file|files|folder|folders|run|check)\b", re.I)
 SELF_EXPLAINING = {"system_info", "get_time", "list_tasks", "recall", "open_app", "close_app", "type_text", "add_task",
                    "complete_task", "list_windows"}
+
+
+# Phase 4: student + daily-life tools and Captain's team mode (ADDED; nothing replaced). AVENGERS_TEAM=0 turns it off.
+if os.environ.get("AVENGERS_TEAM", "1") != "0":
+    try:
+        import team.life_tools as _life_tools
+        _life_tools.install(sys.modules[__name__])
+    except Exception as _team_err:  # never stops the agents from starting
+        print(f"  [team tools not loaded: {_team_err}]")
 SMALL_TALK = re.compile(r"^\W*(?:(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please)\W+)*(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please|"
                         r"hi|hello|hey|good|great|nice|cool|fine|i want .{0,25}|i need .{0,25}|can you help.*|help( me)?|"
                         r"how are you.*|what can you do.*|who are you.*|what next|wait)\W*$", re.I)
@@ -1144,7 +1144,7 @@ def run_specialist(label, user_text, chat_log):
             if ok and name == "organize_preview" and "PREVIEW ONLY" in result:
                 set_pending(label, "organize_apply", {"folder": args.get("folder", "Downloads")})
             messages.append({"role": "tool", "tool_name": name, "content": result})
-        if len(calls) == 1 and actions and actions[-1][2] and actions[-1][0] in SELF_EXPLAINING:
+        if actions and all(a[2] and a[0] in SELF_EXPLAINING for a in actions[-len(calls):]):
             return summarize_actions(actions), actions   # the tool output already says it all: skip a slow 2nd model call
     return "Stopped: too many steps without finishing.", actions
 

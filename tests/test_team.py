@@ -100,6 +100,16 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(core.route_by_rules("research python 3.13"), "BLACK_WIDOW")
 
 
+class TestReplyIsToolText(unittest.TestCase):
+    def test_new_action_tools_skip_the_model_summary(self):
+        for n in ("expense_add", "flashcard_add", "exam_add", "focus_timer", "habit_log", "calc"):
+            self.assertIn(n, core.SELF_EXPLAINING, n)
+
+    def test_calc_is_not_for_logging(self):
+        self.assertIn("ONLY", core.TOOLS["calc"][1]["function"]["description"])
+        self.assertIn("never invent", core.SPECIALISTS["CAPTAIN"]["role"])
+
+
 class TestOrchestrator(Tmp):
     def test_parse_plan(self):
         txt = 'Sure: [{"agent":"black widow","task":"research x"},{"agent":"EVIL","task":"y"},{"agent":"CAPTAIN"},"junk"]'
@@ -143,6 +153,34 @@ class TestOrchestrator(Tmp):
         ok, rep = self._run([{"agent": "CAPTAIN", "task": "a"}, {"agent": "HULK", "task": "b"}, {"agent": "IRON_MAN", "task": "c"}], fake)
         self.assertFalse(ok); self.assertEqual(calls, ["CAPTAIN", "HULK"])
         self.assertIn("1 done, 1 failed, 1 not run", rep); self.assertIn("FAILED", rep)
+
+    def test_users_own_steps_win_over_the_model(self):
+        called = []
+        orig = core.call_model
+        core.call_model = lambda *a, **k: called.append(1) or {"content": "[]"}
+        try:
+            steps, how = orch.make_plan(core, "add an exam Physics on 2026-12-20 with topics optics, waves, then make a study plan for physics")
+        finally:
+            core.call_model = orig
+        self.assertEqual(how, "your steps"); self.assertEqual(called, [])
+        self.assertEqual([s["agent"] for s in steps], ["CAPTAIN", "CAPTAIN"])
+        self.assertTrue(steps[0]["task"].startswith("add an exam") and "optics, waves" in steps[0]["task"])
+        self.assertEqual(steps[1]["task"], "make a study plan for physics")
+
+    def test_single_goal_falls_back_to_one_step_when_model_fails(self):
+        orig = core.call_model
+        def boom(*a, **k): raise RuntimeError("down")
+        core.call_model = boom
+        try:
+            steps, how = orch.make_plan(core, "start a timer")
+        finally:
+            core.call_model = orig
+        self.assertEqual((how, len(steps), steps[0]["agent"]), ("single step", 1, "SPIDER_MAN"))
+
+    def test_report_shows_multiline_results(self):
+        ok, rep = self._run([{"agent": "CAPTAIN", "task": "plan"}],
+                            lambda l, t, g: ("ok", [("study_plan", {}, True, "Plan:\n" + "\n".join(f"Day {i}" for i in range(1, 21)))]))
+        self.assertIn("Day 1", rep); self.assertIn("Day 10", rep); self.assertIn("more lines", rep)
 
     def test_claim_without_tool_fails(self):
         ok, rep = self._run([{"agent": "HULK", "task": "open it"}], lambda l, t, g: ("Opened it!", []))

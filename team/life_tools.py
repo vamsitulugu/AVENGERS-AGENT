@@ -334,7 +334,7 @@ def make_timer(core):
 # ------------------------------------------------------------------ registration
 S = {"type": "string"}
 SPEC = {
-    "calc": ("Calculate a maths expression exactly (+ - * / ** %, brackets, sqrt, sin, cos, log, pi). Always use this for arithmetic.", {"expression": S}, ["expression"]),
+    "calc": ("Calculate a maths expression the user asked for (+ - * / ** %, brackets, sqrt, sin, cos, log, pi). Use it ONLY when the user wants a calculation, never to log, count or summarise something else.", {"expression": S}, ["expression"]),
     "convert_units": ("Convert length, mass, volume, time or temperature between units.", {"value": S, "from_unit": S, "to_unit": S}, ["value", "from_unit", "to_unit"]),
     "flashcard_add": ("Add a study flashcard (question and answer) to a deck.", {"question": S, "answer": S, "deck": S}, ["question", "answer"]),
     "flashcard_next": ("Show the next flashcard that is due for review. Optional deck.", {"deck": S}, []),
@@ -381,8 +381,12 @@ def install(core):
             if hero in core.SPECIALISTS and n not in core.SPECIALISTS[hero]["tools"]:
                 core.SPECIALISTS[hero]["tools"].append(n)
     core.DISPLAY_TOOLS |= DISPLAY
+    # the tool's own sentence is the reply (the model never rewrites it, so it cannot invent numbers)
+    core.SELF_EXPLAINING |= {"flashcard_add", "flashcard_answer", "exam_add", "expense_add", "habit_log", "journal_add",
+                             "focus_timer", "flashcard_stats", "calc", "convert_units"}
     for i, rule in enumerate(ROUTE_RULES):
         core.ROUTE_RULES.insert(1 + i, rule)
     # Captain's description now covers the whole life, not only tasks
     core.SPECIALISTS["CAPTAIN"]["role"] += (" You are also the study and life coach: flashcards, exams, study plans, grades, "
-                                           "spending, habits and journal. Use calc for any arithmetic; never calculate in your head.")
+                                           "spending, habits and journal. Do exactly what was asked and nothing else: log spending with expense_add, quiz with flashcard_next, "
+                                           "and never invent amounts or calculations.")
