@@ -1,0 +1,49 @@
+AVENGERS voice check  2026-12-10 18:34:58  Python 3.10.11  win32
+
+== 1. Speakers
+   sounddevice 0.5.6
+   default speaker: Virtual Speakers (Virtual Speak  (channels 2, 44100 Hz)
+     speaker #3: Microsoft Sound Mapper - Output
+     speaker #4: Virtual Speakers (Virtual Speak
+     speaker #5: Speakers (2- Realtek(R) Audio)
+     speaker #9: Primary Sound Driver
+     speaker #10: Virtual Speakers (Virtual Speakers for AudioRelay)
+     speaker #11: Speakers (2- Realtek(R) Audio)
+     speaker #12: Virtual Speakers (Virtual Speakers for AudioRelay)
+     speaker #13: Speakers (2- Realtek(R) Audio)
+     speaker #18: Headphones 1 (Realtek HD Audio 2nd output with SST)
+     speaker #19: Headphones 2 (Realtek HD Audio 2nd output with SST)
+     speaker #22: Speakers 1 (Realtek HD Audio output with SST)
+     speaker #23: Speakers 2 (Realtek HD Audio output with SST)
+     speaker #26: Line Out (AudioRelay Wave)
+   finished in 0.3s
+
+== 2. Beep
+   answer: n
+   finished in 6.0s
+
+== 3. English Windows voice
+   answer: n
+   finished in 8.4s
+
+== 4. Make the Telugu voice (needs internet)
+   online Telugu voice made 25488 bytes, 4.2s of sound, loudest 0.64
+   finished in 1.5s
+
+== 5. Play Telugu with Python
+   answer: y
+   finished in 14.8s
+
+== 6. Play Telugu with PowerShell
+   answer: y
+   finished in 6.6s
+
+== RESULT
+   OK   1. Speakers
+   NO   2. Beep
+   NO   3. English Windows voice
+   OK   4. Make the Telugu voice (needs internet)
+   OK   5. Play Telugu with Python
+   OK   6. Play Telugu with PowerShell
+
+Saved to C:\Users\vamsi\avengers\voice_check.log. Send a screenshot of this RESULT block.

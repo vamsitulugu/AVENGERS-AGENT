@@ -9,6 +9,7 @@ def fix_misheard(text):
     """'add Jim alarum at 5' -> 'add gym alarm at 5'; 'remove remainder 1' -> 'remove reminder 1';
     'complete task2 wheel' -> 'complete task 12'. Only words that are almost never meant literally here."""
     t = re.sub(r"\b(?:[A-Za-z]\s){3,}[A-Za-z]\b", lambda m: re.sub(r"\s", "", m.group(0)), text)   # "C O D E T A N T R A" -> CODETANTRA
+    t = re.sub(r"\s*,?\s+or\s+(?:not|no)\s*([?.!]*)\s*$", r"\1", t, flags=re.I)   # "is there a folder X or not?" = "is there a folder X?"
     t = re.sub(r"\b(?:alarum|alarem|alarom|alaram)\b", "alarm", t, flags=re.I)
     t = re.sub(r"\b(?:remainder|re-?minder|remind her|remind them)s?\b",
                lambda m: "reminders" if m.group(0).lower().endswith("s") and not m.group(0).lower().endswith("her") else "reminder",
@@ -21,6 +22,21 @@ def fix_misheard(text):
                lambda m: f"{m.group(1)} " + {"to": "2", "too": "2", "for": "4", "fore": "4", "tree": "3", "free": "3"}[m.group(2).lower()],
                t, flags=re.I)
     return t
+
+
+_REQ_START = (r"(?:is|are|was|do|does|did|can|could|will|would|should|what|what's|whats|where|when|who|why|how|which|"
+              r"please|open|close|find|search|show|tell|check|create|make|add|list|read|write|play|start|run|launch|send|set|"
+              r"remind|copy|move|rename|look|get|give|take|turn|explain|summari[sz]e|translate|delete|remove|organi[sz]e)")
+
+
+def looks_like_request(text):
+    """True for a sentence that is clearly a question or an instruction (3+ words, starts with a question or action
+    word, or ends with '?'). Used in hands-free mode while the agent is awake, so a follow-up the strict rules do not
+    know word-for-word is still answered instead of being dropped. Room chatter does not match this."""
+    t = (text or "").strip()
+    if len(t.split()) < 3:
+        return False
+    return bool(re.match(r"\W*" + _REQ_START + r"\b", t, re.I) or t.endswith("?"))
 
 
 def unclear(text):

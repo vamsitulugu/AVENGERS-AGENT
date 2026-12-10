@@ -36,6 +36,7 @@ core.USE_COLOR = False  # the window does its own colours
 BG, PANEL, CARD, FG, MUTED, LINE = "#0d1117", "#161b22", "#1c2330", "#e6edf3", "#8b949e", "#30363d"
 AGENT_COLORS = {"IRON_MAN": "#f85149", "CAPTAIN": "#58a6ff", "SPIDER_MAN": "#ff7bd5",
                 "HULK": "#3fb950", "BLACK_WIDOW": "#e3b341", "CHAT": "#c9d1d9"}
+AWAKE_SECONDS = float(os.environ.get("AVENGERS_AWAKE", "60"))   # after an answer you can keep talking without saying "Hey Avengers"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -317,16 +318,16 @@ class App:
             return None   # background noise
         if talk:   # hands-free: only act when called, or shortly after you were just talking to us
             called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
-            from team.mishear import is_command
+            from team.mishear import is_command, looks_like_request
             if not (called or voice_rules.waiting() or time.time() < getattr(self, "awake_until", 0)):
                 if is_command(heard):   # a real command that was not dropped silently: say why
                     self.q.put(("out", f"  (not called yet: say 'Hey Avengers' or a hero's name first. Heard: {heard[:60]})\n"))
                 return None
-            if not (called or voice_rules.waiting() or is_command(heard)
+            if not (called or voice_rules.waiting() or is_command(heard) or looks_like_request(heard)
                     or re.match(r"\W*(?:gather|assemble|yes|no|in the (?:morning|evening)|at night)\b", heard, re.I)):
                 self.q.put(("out", f"  (ignored, not a command: {heard[:60]})\n"))   # chatter never reaches the AI model
                 return None
-            self.awake_until = time.time() + 30
+            self.awake_until = time.time() + AWAKE_SECONDS
         return cmd or heard
 
     def _set_busy(self, busy):
@@ -553,7 +554,7 @@ class App:
                 print(f"ERROR: {type(e).__name__}: {e}")
             finally:
                 if self.talk_var.get():   # the awake window starts when the heroes finish talking, not when you called them
-                    self.awake_until = time.time() + 45
+                    self.awake_until = time.time() + AWAKE_SECONDS
                 try:
                     tasks, mem = core.list_tasks(), core.recall()
                 except Exception:

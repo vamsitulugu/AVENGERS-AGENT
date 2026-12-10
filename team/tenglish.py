@@ -120,7 +120,9 @@ def _prepare(text):
         t = te.apply_lexicon(t)
         t = te.romanize(t)
     t = re.sub(r"\b(test|file|folder)\s+(\d)\b(?!\s*(?:gantal|:|am|pm))", r"\1\2", t, flags=re.I) if te.has_telugu(text or "") else t
-    t = t.lower().replace("o'clock", " oclock").replace("a.m.", "am").replace("p.m.", "pm")
+    t = t.lower()
+    t = re.sub(r"\b(?:o|oh)\s+(?:es|ess)\b|\bes\s+(?:aar|ar|are)\b", "os", t)   # "OS" is often heard as "o es" / "es aar"
+    t = t.replace("o'clock", " oclock").replace("a.m.", "am").replace("p.m.", "pm")
     t = re.sub(r"(\d)\s*[.:]\s*(\d{2})\b", r"\1:\2", t)
     return t
 
@@ -221,8 +223,8 @@ def understand(text):
     if toks == ["cancel"]:
         return "no"
     # ---- a "no" / "don't" anywhere always wins: nothing is done, never a delete by mistake
-    if "NO" in kset:
-        return "no"
+    if "NO" in kset and (len(toks) <= 3 or {"REMOVE", "DROP", "SET", "OPEN", "YES"} & kset):
+        return "no"   # (a long harmless question that merely contains "no" - e.g. a misheard word - is not a cancel)
     # ---- yes / no (only when there is no object in the sentence)
     if not nouns and len(toks) <= 8 and not nums and not content:
         if "YES" in kset and "REMOVE" in kset:
