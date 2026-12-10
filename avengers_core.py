@@ -10,7 +10,7 @@ How a request flows
   3. The specialist can use ONLY its own tools. Risky tools ask you y/N first.
   4. You get a short answer plus a list of what REALLY ran, written by code, not by the model.
 
-Commands:  /help  /tools  /agent NAME  /auto  /voice on|off  /memory  /talk  /listen  /mictest  /organize [folder]  /undo  /plan GOAL  /selftest  /reset  exit
+Commands:  /help  /tools  /agent NAME  /auto  /voice on|off  /memory  /talk  /listen  /mictest  /organize [folder]  /undo  /plan GOAL  /team GOAL  /selftest  /reset  exit
 """
 import ctypes
 import datetime
@@ -921,6 +921,15 @@ def route(text):
     if label:
         return label, "rule"
     return route_with_model(text), "model"
+
+
+# Phase 4: student + daily-life tools and Captain's team mode (ADDED; nothing replaced). AVENGERS_TEAM=0 turns it off.
+if os.environ.get("AVENGERS_TEAM", "1") != "0":
+    try:
+        import team.life_tools as _life_tools
+        _life_tools.install(sys.modules[__name__])
+    except Exception as _team_err:  # never stops the agents from starting
+        print(f"  [team tools not loaded: {_team_err}]")
 
 
 # ----------------------------------------------------------- the model
@@ -2160,6 +2169,7 @@ HELP = """Commands:
   /organize [folder]  preview, then (after you say y) sort a folder into Documents, Images, ...
                    default folder is Downloads. Moves only, never deletes.
   /undo            put back the files from the last /organize
+  /team GOAL       Captain plans, the team does it, and a verified report follows
   /plan GOAL       do several steps in order, e.g. /plan research python 3.13, then add a note about it
   /memory          show everything I remember about you (say "remember that ..." / "forget memory 3")
   /talk            push-to-talk (most reliable): Enter, speak, check the text, Enter to run
@@ -2263,6 +2273,14 @@ def main():
                 plan_request(goal, chat_log, forced)
             else:
                 print("  Usage: /plan research the latest python version, then add a note about it")
+            continue
+        if low.startswith("/team"):
+            goal = text[5:].strip()
+            if goal:
+                import team.orchestrator as _team
+                _team.run_team(sys.modules[__name__], goal, chat_log)
+            else:
+                print("  Usage: /team make a 5 day study plan for physics, then add a note about it")
             continue
         if low == "/talk":
             try:

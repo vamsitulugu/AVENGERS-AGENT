@@ -329,6 +329,13 @@ class App:
         elif low.startswith(("/organize", "/organise")):
             parts = text.split(None, 1)
             self._submit_job(("organize", parts[1].strip() if len(parts) > 1 else "Downloads"))
+        elif low.startswith("/team"):
+            goal = text[5:].strip()
+            if goal:
+                import team.orchestrator as _team
+                self._submit_job(("fn", lambda g=goal: _team.run_team(core, g, self.chat_log)))
+            else:
+                self._write("  Usage: /team make a 5 day study plan for physics, then add a note about it\n", "dim")
         elif low.startswith("/plan"):
             goal = text[5:].strip()
             if goal:

@@ -32,6 +32,9 @@ class _Ctx:
         with self.e._lock:
             self.e._procs.add(p)
             self.procs.add(p)
+            late = self.cancelled or self.e.stop_flag
+        if late:   # cancel / emergency stop arrived while the process was still starting: kill it now
+            actions.kill_tree(p)
 
     def untrack(self, p):
         with self.e._lock:

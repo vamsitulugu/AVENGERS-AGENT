@@ -67,6 +67,20 @@ class Lifecycle(unittest.TestCase):
         self.assertLess(time.time() - t0, 10)
         self.assertEqual(self.eng.list_running(), [])
 
+    def test_cancel_before_process_registered_still_kills_it(self):
+        import subprocess, sys
+        import computer_service.engine as engmod
+        ctx = engmod._Ctx(self.eng)
+        ctx.cancel()                                   # cancel arrives first (slow process start)
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                             start_new_session=(sys.platform != "win32"))   # like the real runner
+        ctx.track(p)
+        try:
+            self.assertIsNotNone(p.wait(10))           # it was killed, not left running
+        finally:
+            if p.poll() is None:
+                p.kill()
+
     def test_emergency_stop_releases_waiting_agents(self):
         r = self.act("fs_write", {"path": "a.txt", "content": "x"})
         got = {}
