@@ -119,6 +119,8 @@ _BOX_DAYS = {1: 1, 2: 2, 3: 4, 4: 8, 5: 16}
 
 
 def make_flashcards(core):
+    last = {"id": None}
+
     def flashcard_add(question: str, answer: str, deck: str = "general") -> str:
         q, a = str(question).strip(), str(answer).strip()
         if not q or not a:
@@ -136,11 +138,14 @@ def make_flashcards(core):
         if not due:
             return "No flashcards due right now."
         c = sorted(due, key=lambda x: (x["box"], x["id"]))[0]
-        return f"CARD #{c['id']} (deck {c['deck']}, box {c['box']}, {len(due)} due)\nQ: {c['q']}\n(Say the answer, then use flashcard_answer.)"
+        last["id"] = c["id"]
+        return f"Question: {c['q']}\n(card #{c['id']}, deck {c['deck']}, box {c['box']}, {len(due)} due. Tell me if you got it right or wrong.)"
 
-    def flashcard_answer(card_id: str, correct: str) -> str:
+    def flashcard_answer(correct: str, card_id: str = "") -> str:
         try:
-            cid = int(str(card_id).lstrip("#"))
+            cid = int(str(card_id).lstrip("#")) if str(card_id).strip() else last["id"]
+            if cid is None:
+                return "ERROR: no card is waiting. Ask me to quiz you first."
         except ValueError:
             return "ERROR: card_id must be a number."
         cards = _load(core, "flashcards.json", [])
@@ -338,7 +343,7 @@ SPEC = {
     "convert_units": ("Convert length, mass, volume, time or temperature between units.", {"value": S, "from_unit": S, "to_unit": S}, ["value", "from_unit", "to_unit"]),
     "flashcard_add": ("Add a study flashcard (question and answer) to a deck.", {"question": S, "answer": S, "deck": S}, ["question", "answer"]),
     "flashcard_next": ("Show the next flashcard that is due for review. Optional deck.", {"deck": S}, []),
-    "flashcard_answer": ("Record whether the user answered a flashcard correctly (correct = yes or no). Schedules the next review.", {"card_id": S, "correct": S}, ["card_id", "correct"]),
+    "flashcard_answer": ("Record whether the user got the CURRENT flashcard right (correct = yes or no); card_id is optional. Schedules the next review.", {"correct": S, "card_id": S}, ["correct"]),
     "flashcard_stats": ("Show how many flashcards exist and how many are due.", {}, []),
     "exam_add": ("Save an exam or deadline: subject, date (YYYY-MM-DD) and optional comma-separated topics.", {"subject": S, "date": S, "topics": S}, ["subject", "date"]),
     "exam_list": ("List upcoming exams and deadlines with days left.", {}, []),
@@ -382,6 +387,8 @@ def install(core):
                 core.SPECIALISTS[hero]["tools"].append(n)
     core.DISPLAY_TOOLS |= DISPLAY
     # the tool's own sentence is the reply (the model never rewrites it, so it cannot invent numbers)
+    from . import study_tools
+    study_tools.install(core, _load, _save, funcs["flashcard_add"])
     core.SELF_EXPLAINING |= {"flashcard_add", "flashcard_answer", "exam_add", "expense_add", "habit_log", "journal_add",
                              "focus_timer", "flashcard_stats", "calc", "convert_units"}
     for i, rule in enumerate(ROUTE_RULES):

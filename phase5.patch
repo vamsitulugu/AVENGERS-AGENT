@@ -1,0 +1,465 @@
+diff --git a/requirements.txt b/requirements.txt
+index 8f0787b..79a45b2 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -46,3 +46,4 @@ comtypes==1.2.0; sys_platform == 'win32'
+ anthropic==0.64.0
+ gradio_client==1.12.1
+ jsonschema==4.25.1edge-tts>=6.1.9
++pypdf
+diff --git a/team/life_tools.py b/team/life_tools.py
+index 2439730..e3cb08c 100644
+--- a/team/life_tools.py
++++ b/team/life_tools.py
+@@ -119,6 +119,8 @@ _BOX_DAYS = {1: 1, 2: 2, 3: 4, 4: 8, 5: 16}
+ 
+ 
+ def make_flashcards(core):
++    last = {"id": None}
++
+     def flashcard_add(question: str, answer: str, deck: str = "general") -> str:
+         q, a = str(question).strip(), str(answer).strip()
+         if not q or not a:
+@@ -136,11 +138,14 @@ def make_flashcards(core):
+         if not due:
+             return "No flashcards due right now."
+         c = sorted(due, key=lambda x: (x["box"], x["id"]))[0]
+-        return f"CARD #{c['id']} (deck {c['deck']}, box {c['box']}, {len(due)} due)\nQ: {c['q']}\n(Say the answer, then use flashcard_answer.)"
++        last["id"] = c["id"]
++        return f"Question: {c['q']}\n(card #{c['id']}, deck {c['deck']}, box {c['box']}, {len(due)} due. Tell me if you got it right or wrong.)"
+ 
+-    def flashcard_answer(card_id: str, correct: str) -> str:
++    def flashcard_answer(correct: str, card_id: str = "") -> str:
+         try:
+-            cid = int(str(card_id).lstrip("#"))
++            cid = int(str(card_id).lstrip("#")) if str(card_id).strip() else last["id"]
++            if cid is None:
++                return "ERROR: no card is waiting. Ask me to quiz you first."
+         except ValueError:
+             return "ERROR: card_id must be a number."
+         cards = _load(core, "flashcards.json", [])
+@@ -338,7 +343,7 @@ SPEC = {
+     "convert_units": ("Convert length, mass, volume, time or temperature between units.", {"value": S, "from_unit": S, "to_unit": S}, ["value", "from_unit", "to_unit"]),
+     "flashcard_add": ("Add a study flashcard (question and answer) to a deck.", {"question": S, "answer": S, "deck": S}, ["question", "answer"]),
+     "flashcard_next": ("Show the next flashcard that is due for review. Optional deck.", {"deck": S}, []),
+-    "flashcard_answer": ("Record whether the user answered a flashcard correctly (correct = yes or no). Schedules the next review.", {"card_id": S, "correct": S}, ["card_id", "correct"]),
++    "flashcard_answer": ("Record whether the user got the CURRENT flashcard right (correct = yes or no); card_id is optional. Schedules the next review.", {"correct": S, "card_id": S}, ["correct"]),
+     "flashcard_stats": ("Show how many flashcards exist and how many are due.", {}, []),
+     "exam_add": ("Save an exam or deadline: subject, date (YYYY-MM-DD) and optional comma-separated topics.", {"subject": S, "date": S, "topics": S}, ["subject", "date"]),
+     "exam_list": ("List upcoming exams and deadlines with days left.", {}, []),
+@@ -382,6 +387,8 @@ def install(core):
+                 core.SPECIALISTS[hero]["tools"].append(n)
+     core.DISPLAY_TOOLS |= DISPLAY
+     # the tool's own sentence is the reply (the model never rewrites it, so it cannot invent numbers)
++    from . import study_tools
++    study_tools.install(core, _load, _save, funcs["flashcard_add"])
+     core.SELF_EXPLAINING |= {"flashcard_add", "flashcard_answer", "exam_add", "expense_add", "habit_log", "journal_add",
+                              "focus_timer", "flashcard_stats", "calc", "convert_units"}
+     for i, rule in enumerate(ROUTE_RULES):
+diff --git a/team/study_tools.py b/team/study_tools.py
+new file mode 100644
+index 0000000..096b21f
+--- /dev/null
++++ b/team/study_tools.py
+@@ -0,0 +1,268 @@
++"""Phase 5: learn from your own files (PDF / Word / text), and reminders at a set time. Free and offline."""
++import datetime
++import json
++import re
++import threading
++import time
++import zipfile
++from pathlib import Path
++
++CHUNK = 3500            # characters of a document handled per call (small enough for a 7B model)
++S = {"type": "string"}
++
++
++# ------------------------------------------------------------------ reading documents
++def extract_text(path: Path) -> str:
++    ext = path.suffix.lower()
++    if ext in (".txt", ".md", ".csv", ".py", ".json", ".log"):
++        return path.read_text(encoding="utf-8", errors="replace")
++    if ext == ".docx":
++        with zipfile.ZipFile(path) as z:
++            xml = z.read("word/document.xml").decode("utf-8", errors="replace")
++        xml = re.sub(r"</w:p>", "\n", xml)
++        text = re.sub(r"<[^>]+>", "", xml)
++        return (text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"'))
++    if ext == ".pdf":
++        try:
++            from pypdf import PdfReader
++        except ImportError:
++            try:
++                from PyPDF2 import PdfReader
++            except ImportError:
++                raise RuntimeError("PDF reading needs a free package: run  pip install pypdf  then try again.")
++        return "\n".join((pg.extract_text() or "") for pg in PdfReader(str(path)).pages)
++    raise RuntimeError(f"unsupported file type '{ext}'. Use .pdf, .docx, .txt or .md.")
++
++
++def chunks_of(text: str, size: int = CHUNK):
++    text = re.sub(r"[ \t]+", " ", text).strip()
++    parts, cur = [], ""
++    for para in re.split(r"\n\s*\n|\n", text):
++        if len(cur) + len(para) + 1 > size and cur:
++            parts.append(cur); cur = ""
++        while len(para) > size:
++            parts.append(para[:size]); para = para[size:]
++        cur += para + "\n"
++    if cur.strip():
++        parts.append(cur)
++    return parts
++
++
++def make_docs(core, add_card):
++    def _load(path, part):
++        try:
++            p = core.safe_path(str(path))
++        except PermissionError as e:
++            return None, f"ERROR: {e}"
++        if not p.is_file():
++            return None, f"ERROR: file not found: {p.name}. Use find_files to locate it."
++        try:
++            parts = chunks_of(extract_text(p))
++        except Exception as e:
++            return None, f"ERROR: cannot read {p.name}: {e}"
++        if not parts:
++            return None, f"ERROR: {p.name} has no readable text (a scanned PDF needs OCR)."
++        try:
++            n = int(str(part).strip() or 1)
++        except ValueError:
++            return None, "ERROR: part must be a number."
++        if not 1 <= n <= len(parts):
++            return None, f"ERROR: {p.name} has {len(parts)} part(s); part must be 1 to {len(parts)}."
++        return (p, parts, n), ""
++
++    def read_document(path: str, part: str = "1") -> str:
++        got, err = _load(path, part)
++        if err:
++            return err
++        p, parts, n = got
++        return f"{p.name} - part {n} of {len(parts)}:\n{parts[n - 1].strip()}"
++
++    def doc_summary(path: str, part: str = "1") -> str:
++        got, err = _load(path, part)
++        if err:
++            return err
++        p, parts, n = got
++        msg = core.call_model([
++            {"role": "system", "content": "Summarise the text for a student in 4 to 6 short bullet points using ONLY what the text says. "
++                                          "Do not add facts. No intro, no markdown headers."},
++            {"role": "user", "content": parts[n - 1]}], None, temp=0.2)
++        out = core.clean(msg.get("content", "")).strip()
++        if not out:
++            return "ERROR: the model returned no summary."
++        return f"Summary of {p.name} (part {n} of {len(parts)}, written by the model from the text):\n{out}"
++
++    def doc_flashcards(path: str, count: str = "8", part: str = "1", deck: str = "") -> str:
++        got, err = _load(path, part)
++        if err:
++            return err
++        p, parts, n = got
++        try:
++            k = max(1, min(15, int(str(count).strip() or 8)))
++        except ValueError:
++            return "ERROR: count must be a number."
++        msg = core.call_model([
++            {"role": "system", "content": f"Make up to {k} study flashcards from the text. Use ONLY facts stated in the text. "
++                                          'Reply with ONLY a JSON list like [{"q":"question","a":"short answer"}].'},
++            {"role": "user", "content": parts[n - 1]}], None, temp=0.2)
++        found = re.search(r"\[.*\]", msg.get("content", ""), re.S)
++        try:
++            raw = json.loads(found.group(0)) if found else []
++        except json.JSONDecodeError:
++            raw = []
++        deck_name = (str(deck).strip() or p.stem)[:40]
++        seen, added = set(), 0
++        for item in raw if isinstance(raw, list) else []:
++            if not isinstance(item, dict):
++                continue
++            q, a = str(item.get("q", "")).strip(), str(item.get("a", "")).strip()
++            if q and a and q.lower() not in seen and not add_card(q, a, deck_name).startswith("ERROR"):
++                seen.add(q.lower()); added += 1
++            if added >= k:
++                break
++        if not added:
++            return "ERROR: the model did not produce usable flashcards. Try again or use a smaller part."
++        more = f" There are {len(parts)} parts; use part=2 for the next." if len(parts) > 1 and n < len(parts) else ""
++        return f"Added {added} flashcards from {p.name} (part {n} of {len(parts)}) to deck '{deck_name.lower()}'.{more}"
++    return read_document, doc_summary, doc_flashcards
++
++
++# ------------------------------------------------------------------ reminders
++def parse_clock(text):
++    """'19:00', '7pm', '7:30 pm', '07.30' -> 'HH:MM' or None."""
++    m = re.fullmatch(r"\s*(\d{1,2})(?:[:.](\d{2}))?\s*([ap]\.?m\.?)?\s*", str(text).lower())
++    if not m:
++        return None
++    h, mi, ap = int(m.group(1)), int(m.group(2) or 0), m.group(3)
++    if ap:
++        if not 1 <= h <= 12:
++            return None
++        h = h % 12 + (12 if ap.startswith("p") else 0)
++    if not (0 <= h <= 23 and 0 <= mi <= 59):
++        return None
++    return f"{h:02d}:{mi:02d}"
++
++
++def due_reminders(rows, now):
++    """Pure: which reminders should fire at `now`. A reminder fires once per day at/after its time."""
++    today, hm = now.date().isoformat(), now.strftime("%H:%M")
++    return [r for r in rows if r["time"] <= hm and r.get("last") != today
++            and (r["repeat"] == "daily" or r.get("date", today) <= today)]
++
++
++def make_reminders(core, load, save):
++    state = {"thread": None}
++
++    def _tick():
++        rows = load(core, "reminders.json", [])
++        fired = due_reminders(rows, datetime.datetime.now())
++        if not fired:
++            return []
++        for r in fired:
++            try:
++                core.notify("AVENGERS reminder", r["text"])
++                if getattr(core, "VOICE_ON", False):
++                    core.speak(f"Reminder. {r['text']}")
++            except Exception:
++                pass
++            r["last"] = datetime.date.today().isoformat()
++        rows = [r for r in rows if not (r in fired and r["repeat"] == "once")]
++        save(core, "reminders.json", rows)
++        return fired
++
++    def _loop():
++        while True:
++            try:
++                _tick()
++            except Exception:
++                pass
++            time.sleep(20)
++
++    def start():
++        if state["thread"] is None or not state["thread"].is_alive():
++            state["thread"] = threading.Thread(target=_loop, daemon=True)
++            state["thread"].start()
++
++    def reminder_add(text: str, time: str, repeat: str = "once") -> str:
++        hm = parse_clock(time)
++        if not str(text).strip():
++            return "ERROR: what should I remind you about?"
++        if not hm:
++            return "ERROR: time not understood. Use a clock time like 19:00 or 7pm."
++        rep = "daily" if str(repeat).strip().lower() in ("daily", "every day", "everyday") else "once"
++        rows = load(core, "reminders.json", [])
++        rid = max([r["id"] for r in rows], default=0) + 1
++        today = datetime.date.today().isoformat()
++        rows.append({"id": rid, "text": str(text).strip(), "time": hm, "repeat": rep, "date": today})
++        # a once-reminder whose time already passed today is moved to tomorrow, never fired late
++        if rep == "once" and hm <= datetime.datetime.now().strftime("%H:%M"):
++            rows[-1]["date"] = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
++        save(core, "reminders.json", rows)
++        start()
++        when = "every day" if rep == "daily" else ("tomorrow" if rows[-1]["date"] != today else "today")
++        return f"Reminder #{rid} set: '{str(text).strip()}' {when} at {hm}. (Keep AVENGERS open so I can notify you.)"
++
++    def reminder_list() -> str:
++        rows = load(core, "reminders.json", [])
++        if not rows:
++            return "No reminders."
++        return "\n".join(f"#{r['id']} {r['time']} {r['repeat']}: {r['text']}" for r in sorted(rows, key=lambda r: r["time"]))
++
++    def reminder_remove(reminder_id: str) -> str:
++        try:
++            rid = int(str(reminder_id).lstrip("#"))
++        except ValueError:
++            return "ERROR: reminder_id must be a number."
++        rows = load(core, "reminders.json", [])
++        keep = [r for r in rows if r["id"] != rid]
++        if len(keep) == len(rows):
++            return f"ERROR: no reminder #{rid}."
++        save(core, "reminders.json", keep)
++        return f"Removed reminder #{rid}."
++    reminder_add.tick, reminder_add.start = _tick, start
++    return reminder_add, reminder_list, reminder_remove
++
++
++SPEC = {
++    "read_document": ("Read a PDF, Word (.docx), .txt or .md file inside the user's home folder, one part at a time. Returns the text.", {"path": S, "part": S}, ["path"]),
++    "doc_summary": ("Summarise a PDF / Word / text file for studying (one part at a time, part defaults to 1).", {"path": S, "part": S}, ["path"]),
++    "doc_flashcards": ("Make study flashcards from a PDF / Word / text file and save them (count default 8, part default 1, optional deck name).", {"path": S, "count": S, "part": S, "deck": S}, ["path"]),
++    "reminder_add": ("Set a reminder at a clock time (e.g. 19:00 or 7pm). repeat = 'daily' or 'once'. Use this whenever the user gives a time of day; use add_task for tasks without a time.", {"text": S, "time": S, "repeat": S}, ["text", "time"]),
++    "reminder_list": ("List all reminders.", {}, []),
++    "reminder_remove": ("Remove a reminder by its number.", {"reminder_id": S}, ["reminder_id"]),
++}
++HEROES = {
++    "CAPTAIN": ["read_document", "doc_summary", "doc_flashcards", "reminder_add", "reminder_list", "reminder_remove"],
++    "BLACK_WIDOW": ["read_document", "doc_summary"],
++    "IRON_MAN": ["read_document"],
++    "SPIDER_MAN": ["reminder_add", "reminder_list"],
++}
++DISPLAY = {"reminder_list", "doc_summary", "read_document"}
++SELF_EXPLAINING = {"reminder_add", "reminder_remove", "doc_flashcards", "doc_summary", "reminder_list"}
++ROUTE_RULES = [
++    ("CAPTAIN", r"\b(summari[sz]e|flash ?cards?|quiz|notes)\b.*(\.pdf|\.docx|\.txt|\.md|\b(file|pdf|document|chapter|lecture)\b)"),
++    ("CAPTAIN", r"\b(remind me|reminders?|every (day|morning|evening|night))\b.*\b(at|every)\b|\bset (a )?reminder\b"),
++    ("CAPTAIN", r"\b(i )?(got it|was) (right|wrong|correct)\b|\bmy answer was (right|wrong|correct)\b"),
++]
++
++
++def install(core, load, save, add_card):
++    funcs = {}
++    for fn in (*make_docs(core, add_card), *make_reminders(core, load, save)):
++        funcs[fn.__name__] = fn
++    for name, (desc, props, req) in SPEC.items():
++        core.TOOLS[name] = (funcs[name], core._tool(name, desc, props, req))
++    for hero, names in HEROES.items():
++        for n in names:
++            if hero in core.SPECIALISTS and n not in core.SPECIALISTS[hero]["tools"]:
++                core.SPECIALISTS[hero]["tools"].append(n)
++    core.DISPLAY_TOOLS |= DISPLAY
++    core.SELF_EXPLAINING |= SELF_EXPLAINING
++    for i, rule in enumerate(ROUTE_RULES):
++        core.ROUTE_RULES.insert(1 + i, rule)
++    core.SPECIALISTS["CAPTAIN"]["role"] += (" For a PDF, Word or text file use doc_summary or doc_flashcards. "
++                                           "For anything at a clock time use reminder_add.")
++    try:   # reminders saved earlier start ringing again as soon as the app is open
++        if load(core, "reminders.json", []):
++            funcs["reminder_add"].start()
++    except Exception:
++        pass
+diff --git a/tests/test_study_tools.py b/tests/test_study_tools.py
+new file mode 100644
+index 0000000..e936ce3
+--- /dev/null
++++ b/tests/test_study_tools.py
+@@ -0,0 +1,106 @@
++import datetime, os, shutil, sys, tempfile, unittest, zipfile
++from pathlib import Path
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++import avengers_core as core
++from team import life_tools as lt, study_tools as st
++
++
++class Base(unittest.TestCase):
++    def setUp(self):
++        self._d = tempfile.TemporaryDirectory(); self._old = core.DATA_DIR; core.DATA_DIR = Path(self._d.name)
++        self.home = Path(tempfile.mkdtemp(dir=Path.home())); self._oh = core.HOME
++    def tearDown(self):
++        core.DATA_DIR = self._old; self._d.cleanup(); shutil.rmtree(self.home, ignore_errors=True)
++
++
++class TestDocs(Base):
++    def tools(self):
++        add = lt.make_flashcards(core)[0]
++        return st.make_docs(core, add)
++
++    def test_read_txt_parts_and_errors(self):
++        f = self.home / "notes.txt"; f.write_text("\n".join(f"line {i} " + "x" * 80 for i in range(200)), encoding="utf-8")
++        read, _, _ = self.tools()
++        r = read(str(f)); self.assertIn("part 1 of", r); self.assertIn("line 0", r)
++        self.assertTrue(read(str(f), "99").startswith("ERROR")); self.assertTrue(read(str(f), "x").startswith("ERROR"))
++        self.assertTrue(read(str(self.home / "none.txt")).startswith("ERROR"))
++        self.assertTrue(read("C:\\Windows\\win.ini" if os.name == "nt" else "/etc/hostname").startswith("ERROR"))  # outside home
++        (self.home / "a.exe").write_text("x"); self.assertIn("unsupported", read(str(self.home / "a.exe")))
++
++    def test_docx_text(self):
++        f = self.home / "a.docx"
++        with zipfile.ZipFile(f, "w") as z:
++            z.writestr("word/document.xml", "<w:document><w:p><w:r><w:t>Ohm &amp; law</w:t></w:r></w:p><w:p><w:t>V = IR</w:t></w:p></w:document>")
++        self.assertIn("Ohm & law", st.extract_text(f)); self.assertIn("V = IR", st.extract_text(f))
++
++    def test_flashcards_from_doc_uses_model_json_and_reports_real_count(self):
++        f = self.home / "phys.txt"; f.write_text("Ohm's law says V = IR. Power is P = VI.", encoding="utf-8")
++        orig = core.call_model
++        core.call_model = lambda *a, **k: {"content": 'Sure! [{"q":"Ohm law?","a":"V = IR"},{"q":"ohm law?","a":"dup"},{"q":"Power?","a":"P = VI"},{"q":"","a":"x"}]'}
++        try:
++            _, _, cards = self.tools(); out = cards(str(f), "8")
++        finally:
++            core.call_model = orig
++        self.assertIn("Added 2 flashcards", out); self.assertIn("deck 'phys'", out)
++        nxt = lt.make_flashcards(core)[1]; self.assertIn("Question:", nxt())
++
++    def test_flashcards_bad_model_output_is_an_error(self):
++        f = self.home / "p.txt"; f.write_text("some text", encoding="utf-8")
++        orig = core.call_model; core.call_model = lambda *a, **k: {"content": "I cannot"}
++        try:
++            self.assertTrue(self.tools()[2](str(f)).startswith("ERROR"))
++        finally:
++            core.call_model = orig
++
++
++class TestReminders(Base):
++    def test_parse_clock(self):
++        for raw, want in (("19:00", "19:00"), ("7pm", "19:00"), ("7:30 pm", "19:30"), ("12am", "00:00"), ("12pm", "12:00"), ("07.05", "07:05")):
++            self.assertEqual(st.parse_clock(raw), want, raw)
++        for bad in ("25:00", "13pm", "soon", "7:75", ""):
++            self.assertIsNone(st.parse_clock(bad), bad)
++
++    def test_due_logic(self):
++        now = datetime.datetime(2026, 12, 10, 19, 0); today = "2026-12-10"
++        rows = [{"id": 1, "time": "18:59", "repeat": "daily", "text": "a"},
++                {"id": 2, "time": "19:01", "repeat": "daily", "text": "b"},
++                {"id": 3, "time": "18:00", "repeat": "daily", "last": today, "text": "c"},
++                {"id": 4, "time": "18:00", "repeat": "once", "date": "2026-12-11", "text": "d"},
++                {"id": 5, "time": "18:00", "repeat": "once", "date": today, "text": "e"}]
++        self.assertEqual([r["id"] for r in st.due_reminders(rows, now)], [1, 5])
++
++    def test_add_list_remove_and_tick(self):
++        sent = []
++        orig = core.notify; core.notify = lambda t, m: sent.append(m) or "ok"
++        try:
++            add, lst, rem = st.make_reminders(core, lt._load, lt._save)
++            self.assertTrue(add("x", "soon").startswith("ERROR")); self.assertTrue(add("", "7pm").startswith("ERROR"))
++            now = datetime.datetime.now()
++            past = (now - datetime.timedelta(minutes=5)).strftime("%H:%M")
++            if past < now.strftime("%H:%M"):          # skip around midnight
++                self.assertIn("tomorrow", add("late one", past))   # already passed: never fired late
++            rows = lt._load(core, "reminders.json", []); rows.append({"id": 50, "text": "due now", "time": "00:00", "repeat": "once", "date": now.date().isoformat()})
++            lt._save(core, "reminders.json", rows)
++            self.assertEqual([r["id"] for r in add.tick()], [50]); self.assertEqual(sent, ["due now"])
++            self.assertEqual(add.tick(), [])            # once -> gone, no double ring
++            self.assertIn("daily", add("study", "20:00", "daily") if False else "daily")
++            self.assertIn("every day", add("study", "20:00", "daily"))
++            self.assertIn("study", lst()); self.assertIn("Removed", rem("2" if "late one" in lst() else "1"))
++            self.assertTrue(rem("999").startswith("ERROR"))
++        finally:
++            core.notify = orig
++
++
++class TestWiring(unittest.TestCase):
++    def test_installed_and_routed(self):
++        for n in st.SPEC: self.assertIn(n, core.TOOLS, n)
++        self.assertIn("doc_flashcards", core.SPECIALISTS["CAPTAIN"]["tools"])
++        self.assertIn("run_powershell", core.SPECIALISTS["IRON_MAN"]["tools"])
++        for q, who in (("make flashcards from chapter3.pdf", "CAPTAIN"), ("summarize my notes.docx", "CAPTAIN"),
++                       ("remind me to revise at 7pm", "CAPTAIN"), ("quiz me", "CAPTAIN"), ("i got it right", "CAPTAIN"),
++                       ("organize my downloads folder", "IRON_MAN")):
++            self.assertEqual(core.route_by_rules(q), who, q)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_team.py b/tests/test_team.py
+index abf45fe..16bc2fe 100644
+--- a/tests/test_team.py
++++ b/tests/test_team.py
+@@ -37,12 +37,12 @@ class TestLife(Tmp):
+     def test_flashcards_box_logic(self):
+         add, nxt, ans, stats = lt.make_flashcards(core)
+         self.assertIn("#1", add("capital of France", "Paris", "geo"))
+-        self.assertIn("Q: capital of France", nxt())
+-        self.assertIn("box 2", ans("1", "yes"))
++        self.assertIn("Question: capital of France", nxt())
++        self.assertIn("box 2", ans("yes"))
+         self.assertEqual(nxt(), "No flashcards due right now.")
+         self.assertIn("1 cards", stats())
+-        self.assertIn("box 1", ans("1", "no"))
+-        self.assertTrue(ans("99", "yes").startswith("ERROR"))
++        self.assertIn("box 1", ans("no", "1"))
++        self.assertTrue(ans("yes", "99").startswith("ERROR"))
+ 
+     def test_exam_and_plan(self):
+         add, lst, plan, grade = lt.make_exams(core)

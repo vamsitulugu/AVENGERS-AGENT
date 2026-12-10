@@ -37,12 +37,12 @@ class TestLife(Tmp):
     def test_flashcards_box_logic(self):
         add, nxt, ans, stats = lt.make_flashcards(core)
         self.assertIn("#1", add("capital of France", "Paris", "geo"))
-        self.assertIn("Q: capital of France", nxt())
-        self.assertIn("box 2", ans("1", "yes"))
+        self.assertIn("Question: capital of France", nxt())
+        self.assertIn("box 2", ans("yes"))
         self.assertEqual(nxt(), "No flashcards due right now.")
         self.assertIn("1 cards", stats())
-        self.assertIn("box 1", ans("1", "no"))
-        self.assertTrue(ans("99", "yes").startswith("ERROR"))
+        self.assertIn("box 1", ans("no", "1"))
+        self.assertTrue(ans("yes", "99").startswith("ERROR"))
 
     def test_exam_and_plan(self):
         add, lst, plan, grade = lt.make_exams(core)
