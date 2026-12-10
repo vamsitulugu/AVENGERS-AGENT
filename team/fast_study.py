@@ -136,7 +136,9 @@ def _one(text):
     m = re.match(rf"^read\s+(?:the\s+)?(?:file\s+)?{_FILE}(?:\s+part\s+(\d+))?$", t, re.I)
     if m:
         return ("CAPTAIN", "read_document", {"path": _clean(m.group(1)), "part": m.group(2) or "1"})
-    return None
+    from .fast_daily import daily_one   # Phase 7: routines, lists, water, sleep, medicine, briefing
+    d = daily_one(t, low)
+    return d[0] if d else None
 
 
 def study_fast(text):

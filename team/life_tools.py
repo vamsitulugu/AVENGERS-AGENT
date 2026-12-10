@@ -389,6 +389,8 @@ def install(core):
     # the tool's own sentence is the reply (the model never rewrites it, so it cannot invent numbers)
     from . import study_tools
     study_tools.install(core, _load, _save, funcs["flashcard_add"])
+    from . import daily_tools
+    daily_tools.install(core, _load, _save)
     core.SELF_EXPLAINING |= {"flashcard_add", "flashcard_answer", "exam_add", "expense_add", "habit_log", "journal_add",
                              "focus_timer", "flashcard_stats", "calc", "convert_units"}
     for i, rule in enumerate(ROUTE_RULES):
