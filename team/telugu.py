@@ -114,6 +114,8 @@ _WORDS = (   # Telugu spelling of everyday English words -> English
     ("రిమైండర్", "reminder"), ("అలారాలు", "alarms"), ("అలారం", "alarm"), ("టాస్క్లు", "tasks"), ("టాస్కులు", "tasks"),
     ("టాస్క్", "task"), ("జిమ్", "gym"), ("ఫోల్డర్", "folder"), ("ఫైల్", "file"), ("డెస్క్టాప్", "desktop"),
     ("డౌన్లోడ్స్", "downloads"), ("డాక్యుమెంట్స్", "documents"), ("లిస్ట్", "list"), ("డిలీట్", "delete"),
+    ("వెతకండి", "vethakandi"), ("వెతుకు", "vethuku"), ("వెతికి", "vethuku"), ("కనిపించట్లేదు", "kanipinchatledu"), ("కనిపించడం లేదు", "kanipinchatledu"),
+    ("చూపించండి", "chupinchandi"), ("చూపించు", "chupinchu"),
     ("బాస్", "boss"), ("యాడ్", "add"), ("సెట్", "set"), ("నోట్", "note"), ("టైమింగ్", "timing"), ("షాపింగ్", "shopping"),
 )
 _NUMBERS = {"ఒకటి": 1, "రెండు": 2, "మూడు": 3, "నాలుగు": 4, "ఐదు": 5, "ఆరు": 6, "ఏడు": 7, "ఎనిమిది": 8, "తొమ్మిది": 9,

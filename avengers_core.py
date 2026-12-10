@@ -1255,6 +1255,14 @@ def _clause(text, default_target=None):
     m = re.match(r"^(?:complete|finish|mark|tick off|delete|remove)\s+task\s+(?:number\s+)?#?(\d+)(?:\s+(?:as\s+)?(?:done|complete|completed|finished))?$", low)
     if m:
         return ("CAPTAIN", "complete_task", {"task_id": m.group(1)})
+    m = re.match(r"^(?:find|search for|look for|check(?: if there is| if there\'s)?(?: any)?|is there any|is there a|do i have(?: any)?)\s+"
+                 r"(?:an?\s+|any\s+|the\s+)?(?:file|folder)?\s*(?:named|called)?\s*([\w.\-]+)\s*(?:file|folder)?"
+                 r"(?:\s+(?:on|in)\s+(?:my\s+|the\s+)?(desktop|documents|downloads))?$", t, re.I)
+    if m and m.group(1).lower() not in ("a", "an", "any", "the", "file", "folder", "named", "called", "there", "if") \
+            and (re.match(r"(?:find|search for|look for)\b", t, re.I) or m.group(2)
+                 or re.search(r"\b(?:file|folder)\b", t, re.I)):   # "is there any hope" is chatter, not a search
+        # always search from home: find_files looks in Desktop/Documents/Downloads first, and a OneDrive Desktop is found too
+        return ("IRON_MAN", "find_files", {"pattern": m.group(1), "folder": "~"})
     m = re.match(r"^remember(?:\s+that)?\s+(.+)$", t, re.I)
     if m:
         return ("CAPTAIN", "remember", {"fact": m.group(1).strip()})
@@ -1811,6 +1819,15 @@ def spoken_numbers(text):
                   text, flags=re.I)
 
 
+def _file_numbers(text):
+    """'test one file' / 'file named test one' -> 'test1 file': a spoken number glued to a name is part of the name."""
+    nums = "|".join(_NUMWORDS[1:])
+    t = re.sub(r"\b([A-Za-z]{2,})\s+(" + nums + r")\s+(file|folder)\b",
+               lambda m: f"{m.group(1)}{_NUMWORDS.index(m.group(2).lower())} {m.group(3)}", text, flags=re.I)
+    return re.sub(r"\b(file|folder)\s+(?:named|called)\s+([A-Za-z]{2,})\s+(" + nums + r")\b",
+                  lambda m: f"{m.group(1)} named {m.group(2)}{_NUMWORDS.index(m.group(3).lower())}", t, flags=re.I)
+
+
 def _alarm_needs_time(text):
     """A Tenglish alarm was asked for without a time ('alarm pettu'): ask for the time instead of guessing."""
     from team import tenglish
@@ -1842,6 +1859,7 @@ def run_request(text, chat_log, forced=None):
     emit("request", label=None)
     text = understand_tenglish(text)
     from team.mishear import fix_misheard
+    text = _file_numbers(text)
     text = spoken_numbers(fix_misheard(_NOTEPAD_FIX.sub("notepad", text)))   # "note pad" = notepad; Jim alarum = gym alarm
     addr = None
     from team import voice_rules

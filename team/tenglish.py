@@ -47,6 +47,10 @@ _add("NO", "no", "nope", "vaddu", "vaddhu", "vaddandi", "kadu", "kaadu", "aapu",
      "cheyyakandi", "cheyakandi", "cheyoddu", "cheyyoddu", "oddu", "teseyaddu", "tiseyaddu", "dont")
 _add("DAILY", "daily", "everyday", "roju", "prathiroju", "pratiroju")
 _add("TIMEQ", "time")
+_add("FIND", "vethuku", "vetuku", "vedhuku", "vedaku", "vethakandi", "vetakandi", "vedakandi", "vethikipettu", "kanipinchu", "kanipinchandi",
+     "kanipinchatledu", "kanapadatledu", "kanapadadu", "dorakatledu", "dorakadam", "dorukutunda")
+_add("EXISTQ", "undha", "unda", "undi", "undaa", "undhaa", "vundha", "vunda", "vundi", "undemo", "unnada", "unnadha", "unnaya", "unnayaa", "unnayi", "unnai")
+_add("ANE", "ane", "anna", "ante", "anu")
 _add("FILLER", "ahh", "ah", "aa", "ee", "oka", "the", "a", "an", "my", "naa", "naaku", "naku", "nee", "mee", "nenu", "meeru",
      "koncham", "kontha", "please", "pls", "plz", "ra", "raa", "ri", "bro", "anna", "boss", "bossu", "sir", "so", "ani",
      "anukuntunanu", "anukuntunna", "anukunta", "kani", "kaani", "ippudu", "ipudu", "ippude", "anni", "annee", "motham",
@@ -114,6 +118,7 @@ def _prepare(text):
             t = re.sub(r"(?<![\u0c00-\u0c7f])" + re.escape(tel) + r"(?![\u0c00-\u0c7f])", f" {en} ", t)
         t = te.apply_lexicon(t)
         t = te.romanize(t)
+    t = re.sub(r"\b(test|file|folder)\s+(\d)\b(?!\s*(?:gantal|:|am|pm))", r"\1\2", t, flags=re.I) if te.has_telugu(text or "") else t
     t = t.lower().replace("o'clock", " oclock").replace("a.m.", "am").replace("p.m.", "pm")
     t = re.sub(r"(\d)\s*[.:]\s*(\d{2})\b", r"\1:\2", t)
     return t
@@ -197,6 +202,21 @@ def understand(text):
     known = set(_WHAT) | set(_WHERE) | _APPS | {"am", "pm"} | {w for w in toks if canon(w) in _PARTS}
     content = [w for w, k in zip(toks, kinds) if not k and not _number(w) and w not in known]
 
+    # ---- "test1 ane file undha naa desktop lo" = is there a file called test1 on my desktop
+    if ("EXISTQ" in kset or ({"FIND", "SHOW"} & kset and not {"REMOVE", "SET", "OPEN", "NO"} & kset)) and ({"FILE", "FOLDER"} & kset):
+        kind = "folder" if "FOLDER" in kset else "file"
+        where = next((_WHERE[w] for w in toks if w in _WHERE), "")
+        idx = next(i for i, k in enumerate(kinds) if k == kind.upper())
+        name = []
+        for j in range(idx - 1, max(idx - 4, -1), -1):
+            if kinds[j] in (None, "ANE") and toks[j] not in _WHERE:
+                if kinds[j] is None:
+                    name.insert(0, toks[j])
+            else:
+                break
+        if name:
+            nm = " ".join(name)
+            return with_address(f"check if there is any {kind} named {nm}" + (f" on my {where}" if where else ""))
     if toks == ["cancel"]:
         return "no"
     # ---- a "no" / "don't" anywhere always wins: nothing is done, never a delete by mistake
@@ -215,7 +235,7 @@ def understand(text):
         return with_address("")
 
     # ---- delete a file or folder
-    if {"FILE", "FOLDER"} & kset and ("REMOVE" in kset or "DROP" in kset and "SET" not in kset and "SHOW" not in kset):
+    if {"FILE", "FOLDER"} & kset and ("REMOVE" in kset or "DROP" in kset and not {"SET", "SHOW", "OPEN", "FIND"} & kset):
         kind = "folder" if "FOLDER" in kset else "file"
         where = next((_WHERE[w] for w in toks if w in _WHERE), "")
         idx = next(i for i, k in enumerate(kinds) if k == kind.upper())

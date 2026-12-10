@@ -43,6 +43,6 @@ def is_command(text):
     only real commands are acted on, so room noise and the agent's own voice never reach the AI model."""
     import avengers_core as core
     from team import voice_rules
-    t = core.spoken_numbers(fix_misheard(text))
+    t = core.spoken_numbers(core._file_numbers(fix_misheard(text)))
     return bool(core.fast_command(t) or voice_rules._alarm_request(t) or unclear(t)
                 or re.match(r"\W*(?:delete|remove)\s+(?:the\s+)?(?:folder|file)\b", t, re.I))
