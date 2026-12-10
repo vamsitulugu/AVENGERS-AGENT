@@ -144,8 +144,11 @@ def _kokoro_synth(text, label, path):
 
 
 # ------------------------------------------------------------------ instant voice (built into Windows, offline)
-# Default. For the slower, more natural voices set  AVENGERS_VOICE_ENGINE=natural
-FAST = os.environ.get("AVENGERS_VOICE_ENGINE", "fast").lower() != "natural" and sys.platform == "win32"
+# Used when AVENGERS_VOICE_ENGINE=fast
+ENGINE = os.environ.get("AVENGERS_VOICE_ENGINE", "online").lower()   # online | fast (Windows) | natural (Kokoro)
+FAST = ENGINE == "fast" and sys.platform == "win32"
+if ENGINE == "online":
+    _KOKORO_BROKEN[0] = True   # skip the slow local model, go straight to the online voices
 _SAPI_RATE = {"IRON_MAN": 2, "CAPTAIN": 0, "SPIDER_MAN": 3, "HULK": -2, "BLACK_WIDOW": 1, "CHAT": 1}
 _SAPI_SCRIPT = r"""
 Add-Type -AssemblyName System.Speech
@@ -430,10 +433,21 @@ def stop_speaking():
     _STOP.set()
 
 
+def say_naturally(text):
+    """Screen text -> spoken text: 17:00 -> 5 PM, #2 -> number 2, and no bracketed side notes."""
+    def clock(m):
+        h, mi = int(m.group(1)), m.group(2)
+        return f"{h % 12 or 12}{'' if mi == '00' else ':' + mi} {'AM' if h < 12 else 'PM'}"
+    text = re.sub(r"\((?:Keep|card)[^)]*\)", "", text)
+    text = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b(?!\s*[APap]\.?[Mm])", clock, text)
+    text = re.sub(r"#(\d+)", r"number \1,", text)
+    return re.sub(r"\s+([.,])", r"\1", text).strip()
+
+
 def speak_as(label, text, fallback=None):
     """Speak `text` in `label`'s voice, sentence by sentence: sentence 2 is prepared while sentence 1 plays.
     `fallback(text)` (the plain Windows voice) is used only for a part that no voice engine could do."""
-    text = clean_for_speech(text)
+    text = clean_for_speech(say_naturally(text))
     if not text:
         return
     te = LANG.startswith("te")

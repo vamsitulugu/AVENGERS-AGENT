@@ -1759,12 +1759,22 @@ def talk_loop(chat_log, forced=None):
         stream.stop(); stream.close()
 
 
+_NUMWORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+
+
+def spoken_numbers(text):
+    """'remove reminder one' -> 'remove reminder 1', 'at five' -> 'at 5'. Only after words that expect a number."""
+    return re.sub(r"\b(reminder|task|flash ?card|card|part|number|at|slept|drank|spent)\s+(" + "|".join(_NUMWORDS) + r"|won)\b",
+                  lambda m: f"{m.group(1)} {1 if m.group(2).lower() == 'won' else _NUMWORDS.index(m.group(2).lower())}",
+                  text, flags=re.I)
+
+
 def run_request(text, chat_log, forced=None):
     """Route and answer one request (shared by typing, voice, the window and plans)."""
     global LAST_OK
     LAST_OK = False
     emit("request", label=None)
-    text = _NOTEPAD_FIX.sub("notepad", text)   # "note pad" = notepad
+    text = spoken_numbers(_NOTEPAD_FIX.sub("notepad", text))   # "note pad" = notepad
     addr = None
     from team import voice_rules
     text = re.sub(r"^\W*(hey|hi|ok|okay)\W+(peter|tony|bruce|steve|natasha)\b[\s,]*", r"\1 \2, ", text, flags=re.I)
