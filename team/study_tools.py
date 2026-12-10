@@ -1,4 +1,5 @@
 """Phase 5: learn from your own files (PDF / Word / text), and reminders at a set time. Free and offline."""
+import os
 import datetime
 import json
 import re
@@ -48,14 +49,52 @@ def chunks_of(text: str, size: int = CHUNK):
     return parts
 
 
+def _norm(s):
+    return re.sub(r"[\W_]+", "", str(s).lower())
+
+
+_NOISE = {"appdata", "node_modules", "site-packages", "venv", ".venv", "__pycache__", "$recycle.bin", "windows", "program files"}
+
+
+def find_by_name(core, want, seconds=8):
+    """Files in the user folder whose name matches `want` ignoring case, spaces, underscores and dashes.
+    Looks in Desktop, Documents and Downloads first, then the rest of the home folder (each folder is walked once)."""
+    w = Path(str(want).strip().strip("<>\"' "))
+    stem, ext = _norm(w.stem), w.suffix.lower()
+    if not stem:
+        return []
+    home = core.HOME
+    first = [home / n for n in ("Desktop", "Documents", "Downloads") if (home / n).is_dir()]
+    skip = {d.lower() for d in getattr(core, "SKIP_DIRS", set())} | _NOISE
+    out, seen, deadline = [], set(), time.time() + seconds
+    for start in first + [home]:
+        for dirpath, dirnames, filenames in os.walk(start):
+            here = Path(dirpath)
+            dirnames[:] = [d for d in dirnames if d.lower() not in skip and not d.startswith(".")
+                           and (start != home or here / d not in first)]   # do not walk Desktop/Documents/Downloads twice
+            for name in filenames:
+                f = Path(name)
+                if (not ext or f.suffix.lower() == ext) and _norm(f.stem) == stem and here / name not in seen:
+                    seen.add(here / name); out.append(here / name)
+            if len(out) >= 6 or time.time() > deadline:
+                return out
+    return out
+
+
 def make_docs(core, add_card):
     def _load(path, part):
         try:
-            p = core.safe_path(str(path))
+            p = core.safe_path(str(path).strip().strip("<>\"' "))
         except PermissionError as e:
             return None, f"ERROR: {e}"
         if not p.is_file():
-            return None, f"ERROR: file not found: {p.name}. Use find_files to locate it."
+            found = find_by_name(core, p.name)   # "AIML handout.pdf" also finds AIML_handout.pdf
+            if len(found) == 1:
+                p = found[0]
+            elif len(found) > 1:
+                return None, "ERROR: several files match " + p.name + ": " + "; ".join(str(f) for f in found[:5]) + ". Give the full path."
+            else:
+                return None, f"ERROR: file not found: {p.name}. Check the name, or ask me to find it (find files {p.stem})."
         try:
             parts = chunks_of(extract_text(p))
         except Exception as e:
@@ -257,6 +296,8 @@ def install(core, load, save, add_card):
                 core.SPECIALISTS[hero]["tools"].append(n)
     core.DISPLAY_TOOLS |= DISPLAY
     core.SELF_EXPLAINING |= SELF_EXPLAINING
+    # study words count as actions, so a reply with no tool run says "nothing was done" instead of inventing a result
+    core.ACTION_HINT = re.compile(core.ACTION_HINT.pattern + r"|\b(?:quiz|flash ?cards?|remind\w*|got it (?:right|wrong)|exams?|timer|expenses?|habits?|journal)\b", re.I)
     for i, rule in enumerate(ROUTE_RULES):
         core.ROUTE_RULES.insert(1 + i, rule)
     core.SPECIALISTS["CAPTAIN"]["role"] += (" For a PDF, Word or text file use doc_summary or doc_flashcards. "
