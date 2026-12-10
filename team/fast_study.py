@@ -17,6 +17,23 @@ def _clean(s):
     return re.sub(r"\s+(\.(?:pdf|docx|txt|md))$", r"\1", s, flags=re.I)
 
 
+_LAST = {"tool": None, "path": None, "part": 1, "deck": ""}   # the document the user is working through
+
+
+def _deck_of(path):
+    stem = re.sub(r"\.(?:pdf|docx|txt|md)$", "", str(path).strip(), flags=re.I).replace("\\", "/").split("/")[-1]
+    return stem.strip()[:40].strip().lower()
+
+
+def _doc_call(tool, path, part):
+    path = _clean(path)
+    args = {"path": path, "part": str(part)}
+    if tool == "doc_flashcards":
+        args["deck"] = _deck_of(path)   # the quiz that follows asks for this deck, not an older card from "general"
+    _LAST.update(tool=tool, path=path, part=int(part), deck=_deck_of(path))
+    return ("CAPTAIN", tool, args)
+
+
 def _say(msg):
     return [("SAY", "", {"msg": msg})]
 
@@ -100,10 +117,16 @@ def _one(text):
         return ("CAPTAIN", "flashcard_answer", {"correct": "yes" if verdict(m.group(2)) == "yes" else "no", "card_id": m.group(1)})
     m = re.match(rf"^summari[sz]e\s+(?:the\s+)?(?:file\s+)?{_FILE}(?:\s+part\s+(\d+))?$", t, re.I)
     if m:
-        return ("CAPTAIN", "doc_summary", {"path": _clean(m.group(1)), "part": m.group(2) or "1"})
+        return _doc_call("doc_summary", m.group(1), m.group(2) or 1)
     m = re.match(rf"^(?:make|create|generate)\s+(?:some\s+)?flash ?cards?\s+(?:from|of|for|using)\s+(?:the\s+)?(?:file\s+)?{_FILE}(?:\s+part\s+(\d+))?$", t, re.I)
     if m:
-        return ("CAPTAIN", "doc_flashcards", {"path": _clean(m.group(1)), "part": m.group(2) or "1"})
+        return _doc_call("doc_flashcards", m.group(1), m.group(2) or 1)
+    m = re.match(r"^(?:next part|part\s+(\d+)|go to part\s+(\d+))$", low)
+    if m:
+        if not _LAST["tool"]:
+            return ("SAY", "", {"msg": "Which file? Say: make flashcards from <file name> first, then part 2."})
+        n = int(m.group(1) or m.group(2) or _LAST["part"] + 1)
+        return _doc_call(_LAST["tool"], _LAST["path"], n)
     m = re.match(rf"^read\s+(?:the\s+)?(?:file\s+)?{_FILE}(?:\s+part\s+(\d+))?$", t, re.I)
     if m:
         return ("CAPTAIN", "read_document", {"path": _clean(m.group(1)), "part": m.group(2) or "1"})
@@ -117,6 +140,8 @@ def study_fast(text):
     if m:
         first, second = _one(m.group(1)), _one(m.group(2))
         if first and second and first[0] != "SAY":
+            if first[1] == "doc_flashcards":
+                second = ("CAPTAIN", "flashcard_next", {"deck": first[2]["deck"]})
             return [first, second]
     one = _one(t)
     return [one] if one else None

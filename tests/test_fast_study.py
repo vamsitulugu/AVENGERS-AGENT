@@ -41,6 +41,11 @@ class TestFast(unittest.TestCase):
         r = self.one("make flashcards from <AIML handout for end sem preparation .pdf> and quiz me")
         self.assertEqual([x[1] for x in r], ["doc_flashcards", "flashcard_next"])
         self.assertEqual(r[0][2]["path"], "AIML handout for end sem preparation.pdf")
+        self.assertEqual(r[0][2]["deck"], "aiml handout for end sem preparation")
+        self.assertEqual(r[1][2], {"deck": "aiml handout for end sem preparation"})   # quiz the NEW deck, not old cards
+        nxt = self.one("part 2")[0]
+        self.assertEqual((nxt[1], nxt[2]["part"]), ("doc_flashcards", "2"))
+        self.assertEqual(self.one("next part")[0][2]["part"], "3")
         self.assertEqual(self.one("summarize chapter3.pdf part 2")[0][2], {"path": "chapter3.pdf", "part": "2"})
 
     def test_core_fast_command_uses_rules(self):

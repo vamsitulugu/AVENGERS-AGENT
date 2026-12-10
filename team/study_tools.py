@@ -148,7 +148,7 @@ def make_docs(core, add_card):
             raw = json.loads(found.group(0)) if found else []
         except json.JSONDecodeError:
             raw = []
-        deck_name = (str(deck).strip() or p.stem)[:40]
+        deck_name = (str(deck).strip() or p.stem)[:40].strip()
         seen, added = set(), 0
         for item in raw if isinstance(raw, list) else []:
             if not isinstance(item, dict):
