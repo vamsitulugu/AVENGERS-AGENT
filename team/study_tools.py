@@ -141,6 +141,8 @@ def make_docs(core, add_card):
             return "ERROR: count must be a number."
         msg = core.call_model([
             {"role": "system", "content": f"Make up to {k} study flashcards from the text. Use ONLY facts stated in the text. "
+                                          "Each question must test one concept, definition, formula or fact in a full sentence of at least 5 words. "
+                                          "Skip titles, headings, course names, authors, dates, page numbers and administrative information. "
                                           'Reply with ONLY a JSON list like [{"q":"question","a":"short answer"}].'},
             {"role": "user", "content": parts[n - 1]}], None, temp=0.2)
         found = re.search(r"\[.*\]", msg.get("content", ""), re.S)
@@ -154,13 +156,15 @@ def make_docs(core, add_card):
             if not isinstance(item, dict):
                 continue
             q, a = str(item.get("q", "")).strip(), str(item.get("a", "")).strip()
+            if len(q.split()) < 4 or len(a) < 2:   # "Course Title" style cards are not worth studying
+                continue
             if q and a and q.lower() not in seen and not add_card(q, a, deck_name).startswith("ERROR"):
                 seen.add(q.lower()); added += 1
             if added >= k:
                 break
         if not added:
             return "ERROR: the model did not produce usable flashcards. Try again or use a smaller part."
-        more = f" There are {len(parts)} parts; use part=2 for the next." if len(parts) > 1 and n < len(parts) else ""
+        more = f" There are {len(parts)} parts; say part {n + 1} for the next." if len(parts) > 1 and n < len(parts) else ""
         return f"Added {added} flashcards from {p.name} (part {n} of {len(parts)}) to deck '{deck_name.lower()}'.{more}"
     return read_document, doc_summary, doc_flashcards
 
@@ -261,7 +265,32 @@ def make_reminders(core, load, save):
     return reminder_add, reminder_list, reminder_remove
 
 
+def make_card_admin(core, load, save):
+    def flashcard_delete(card_id: str = "", deck: str = "") -> str:
+        cards = load(core, "flashcards.json", [])
+        if str(card_id).strip():
+            try:
+                cid = int(str(card_id).lstrip("#"))
+            except ValueError:
+                return "ERROR: card_id must be a number."
+            keep = [c for c in cards if c["id"] != cid]
+            if len(keep) == len(cards):
+                return f"ERROR: no flashcard #{cid}."
+            save(core, "flashcards.json", keep)
+            return f"Deleted flashcard #{cid}."
+        d = str(deck).strip().lower()
+        if not d:
+            return "ERROR: give a card number or a deck name."
+        keep = [c for c in cards if c["deck"] != d]
+        if len(keep) == len(cards):
+            return f"ERROR: no deck named '{d}'."
+        save(core, "flashcards.json", keep)
+        return f"Deleted deck '{d}' ({len(cards) - len(keep)} cards)."
+    return (flashcard_delete,)
+
+
 SPEC = {
+    "flashcard_delete": ("Delete one flashcard by number, or a whole deck by exact name. Only when the user asks to delete.", {"card_id": S, "deck": S}, []),
     "read_document": ("Read a PDF, Word (.docx), .txt or .md file inside the user's home folder, one part at a time. Returns the text.", {"path": S, "part": S}, ["path"]),
     "doc_summary": ("Summarise a PDF / Word / text file for studying (one part at a time, part defaults to 1).", {"path": S, "part": S}, ["path"]),
     "doc_flashcards": ("Make study flashcards from a PDF / Word / text file and save them (count default 8, part default 1, optional deck name).", {"path": S, "count": S, "part": S, "deck": S}, ["path"]),
@@ -270,13 +299,13 @@ SPEC = {
     "reminder_remove": ("Remove a reminder by its number.", {"reminder_id": S}, ["reminder_id"]),
 }
 HEROES = {
-    "CAPTAIN": ["read_document", "doc_summary", "doc_flashcards", "reminder_add", "reminder_list", "reminder_remove"],
+    "CAPTAIN": ["flashcard_delete", "read_document", "doc_summary", "doc_flashcards", "reminder_add", "reminder_list", "reminder_remove"],
     "BLACK_WIDOW": ["read_document", "doc_summary"],
     "IRON_MAN": ["read_document"],
     "SPIDER_MAN": ["reminder_add", "reminder_list"],
 }
 DISPLAY = {"reminder_list", "doc_summary", "read_document"}
-SELF_EXPLAINING = {"reminder_add", "reminder_remove", "doc_flashcards", "doc_summary", "reminder_list"}
+SELF_EXPLAINING = {"flashcard_delete", "reminder_add", "reminder_remove", "doc_flashcards", "doc_summary", "reminder_list"}
 ROUTE_RULES = [
     ("CAPTAIN", r"\b(summari[sz]e|flash ?cards?|quiz|notes)\b.*(\.pdf|\.docx|\.txt|\.md|\b(file|pdf|document|chapter|lecture)\b)"),
     ("CAPTAIN", r"\b(remind me|reminders?|every (day|morning|evening|night))\b.*\b(at|every)\b|\bset (a )?reminder\b"),
@@ -286,7 +315,7 @@ ROUTE_RULES = [
 
 def install(core, load, save, add_card):
     funcs = {}
-    for fn in (*make_docs(core, add_card), *make_reminders(core, load, save)):
+    for fn in (*make_docs(core, add_card), *make_reminders(core, load, save), *make_card_admin(core, load, save)):
         funcs[fn.__name__] = fn
     for name, (desc, props, req) in SPEC.items():
         core.TOOLS[name] = (funcs[name], core._tool(name, desc, props, req))

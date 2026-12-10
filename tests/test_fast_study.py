@@ -48,6 +48,14 @@ class TestFast(unittest.TestCase):
         self.assertEqual(self.one("next part")[0][2]["part"], "3")
         self.assertEqual(self.one("summarize chapter3.pdf part 2")[0][2], {"path": "chapter3.pdf", "part": "2"})
 
+    def test_pasted_lines_and_delete(self):
+        r = self.one("make flashcards from notes.pdf and quiz me\npart 2")
+        self.assertEqual([x[1] for x in r], ["doc_flashcards", "flashcard_next", "doc_flashcards"])
+        self.assertEqual(r[2][2]["part"], "2"); self.assertEqual(r[2][2]["deck"], "notes")
+        self.assertIsNone(self.one("quiz me\nwhat is the weather"))
+        self.assertEqual(self.one("delete flashcard 3"), [("CAPTAIN", "flashcard_delete", {"card_id": "3"})])
+        self.assertEqual(self.one("delete deck AIMLendsem")[0][2], {"deck": "aimlendsem"})
+
     def test_core_fast_command_uses_rules(self):
         self.assertEqual(core.fast_command("list reminders"), [("CAPTAIN", "reminder_list", {})])
         self.assertEqual(core.fast_command("please quiz me")[0][1], "flashcard_next")

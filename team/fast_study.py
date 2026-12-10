@@ -99,6 +99,12 @@ def _one(text):
         return ("CAPTAIN", "flashcard_next", {"deck": (m.group(1) or "").strip()})
     if re.match(r"^(?:flash ?card stats|how many flash ?cards(?: do i have)?|show (?:my )?flash ?cards?)$", low):
         return ("CAPTAIN", "flashcard_stats", {})
+    m = re.match(r"^(?:delete|remove)\s+(?:flash ?card|card)\s+#?(\d+)$", low)
+    if m:
+        return ("CAPTAIN", "flashcard_delete", {"card_id": m.group(1)})
+    m = re.match(r"^(?:delete|remove)\s+(?:the\s+)?(?:flash ?card\s+)?deck\s+(.+)$", low)
+    if m:
+        return ("CAPTAIN", "flashcard_delete", {"deck": m.group(1).strip(" '\"")})
     m = re.match(r"^add\s+(?:a\s+)?flash ?card\s*[:,-]?\s*(.+?)\s*,\s*(.+)$", t, re.I)
     if m and m.group(1).strip() and m.group(2).strip():
         return ("CAPTAIN", "flashcard_add", {"question": m.group(1).strip(), "answer": m.group(2).strip(), "deck": "general"})
@@ -135,6 +141,15 @@ def _one(text):
 
 def study_fast(text):
     t = text.strip()
+    lines = [x.strip() for x in t.splitlines() if x.strip()]
+    if len(lines) > 1:   # several pasted lines = several commands, run in order; any line we do not understand -> ask the model
+        out = []
+        for line in lines:
+            r = study_fast(line)
+            if not r or r[0][0] == "SAY":
+                return r if (r and not out) else None
+            out += r
+        return out
     # "make flashcards from x.pdf and quiz me" -> two steps, run one after the other
     m = re.match(r"^(.*?\S)\s*,?\s*(?:and\s+then|and|then)\s+(quiz me(?:\s+now)?)\s*[.!]?$", t, re.I)
     if m:

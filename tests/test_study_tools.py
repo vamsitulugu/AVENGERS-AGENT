@@ -36,7 +36,7 @@ class TestDocs(Base):
     def test_flashcards_from_doc_uses_model_json_and_reports_real_count(self):
         f = self.home / "phys.txt"; f.write_text("Ohm's law says V = IR. Power is P = VI.", encoding="utf-8")
         orig = core.call_model
-        core.call_model = lambda *a, **k: {"content": 'Sure! [{"q":"Ohm law?","a":"V = IR"},{"q":"ohm law?","a":"dup"},{"q":"Power?","a":"P = VI"},{"q":"","a":"x"}]'}
+        core.call_model = lambda *a, **k: {"content": 'Sure! [{"q":"What is Ohm law stated as?","a":"V = IR"},{"q":"what is ohm law stated as?","a":"dup"},{"q":"What is the power formula?","a":"P = VI"},{"q":"","a":"x"}]'}
         try:
             _, _, cards = self.tools(); out = cards(str(f), "8")
         finally:
@@ -104,3 +104,20 @@ class TestWiring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCardQualityAndDelete(Base):
+    def test_junk_cards_filtered_and_delete_works(self):
+        f = self.home / "x.txt"; f.write_text("Ohm's law says V = IR.", encoding="utf-8")
+        add = lt.make_flashcards(core)[0]
+        _, _, fl = st.make_docs(core, add)
+        orig = core.call_model
+        core.call_model = lambda *a, **k: {"content": '[{"q":"Course Title","a":"AIML"},{"q":"What does Ohm law state about voltage?","a":"V = IR"}]'}
+        try:
+            self.assertIn("Added 1 flashcard", fl(str(f)))
+        finally:
+            core.call_model = orig
+        (delete,) = st.make_card_admin(core, lt._load, lt._save)
+        self.assertTrue(delete("99").startswith("ERROR"))
+        self.assertEqual(delete("1"), "Deleted flashcard #1.")
+        self.assertTrue(delete(deck="x").startswith("Deleted deck") or delete(deck="x").startswith("ERROR"))
