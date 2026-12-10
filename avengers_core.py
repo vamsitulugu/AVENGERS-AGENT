@@ -452,6 +452,16 @@ def _loose(s: str) -> str:
     return re.sub(r"[\s_\-.]+", "", s)
 
 
+def _fuzzy_name(needle: str, stem: str) -> bool:
+    """True if a name is spelled almost like what was heard: 'kodtantra' ~ 'CodeTantra'. Needs a close match, not a loose one."""
+    import difflib
+    cand = _loose(stem)
+    if len(cand) < 5 or abs(len(cand) - len(needle)) > 3 or cand[0] != needle[0] and cand[:2] not in ("co", "ko"):
+        return False
+    sm = difflib.SequenceMatcher(None, needle, cand)
+    return sm.real_quick_ratio() >= 0.8 and sm.quick_ratio() >= 0.8 and sm.ratio() >= 0.8
+
+
 def find_files(pattern: str, folder: str = "~") -> str:
     """Find files/folders by name. folder can be 'desktop', 'documents', 'downloads' or a path.
     An exact name ('test1', 'test one', 'Test_1', with or without an extension) wins; otherwise names that
@@ -475,7 +485,7 @@ def find_files(pattern: str, folder: str = "~") -> str:
     needle = _loose(pattern.strip("*"))
     if not needle:
         return "ERROR: tell me a name to look for."
-    exact, partial, seen = [], [], set()
+    exact, partial, fuzzy, seen = [], [], [], set()
     deadline = time.time() + 20
     timed_out = False
     for stage in stages:
@@ -491,18 +501,22 @@ def find_files(pattern: str, folder: str = "~") -> str:
                         seen.add(full); exact.append(full)
                     elif len(partial) < 30 and (pattern.lower().strip("*") in low or loose.startswith(needle)):
                         seen.add(full); partial.append(full)
+                    elif len(fuzzy) < 10 and len(needle) >= 5 and _fuzzy_name(needle, Path(name).stem):
+                        seen.add(full); fuzzy.append(full)   # spelled differently ("kod tantra" -> CodeTantra)
                 if time.time() > deadline:
                     timed_out = True
                     break
             if timed_out:
                 break
-        if exact or timed_out:
+        if exact or timed_out or (fuzzy and stage is stages[0] and len(stages) > 1):
             break   # found by its exact name in the usual folders: no need to walk the whole home folder
     note = "\n(INCOMPLETE: stopped after 20 seconds, there may be more matches)" if timed_out else ""
     if exact:
         return "\n".join(exact[:30]) + note
     if partial:
         return "No exact match. Names that contain it:\n" + "\n".join(partial[:30]) + note
+    if fuzzy:
+        return "No exact match. Names that sound close (the spelling may differ):\n" + "\n".join(fuzzy[:10]) + note
     where = f" in {label}" if named else ""
     return f"No matches for '{pattern}'{where}." + note
 
@@ -1308,9 +1322,9 @@ def _clause(text, default_target=None):
     if m:
         return ("CAPTAIN", "complete_task", {"task_id": m.group(1)})
     m = re.match(r"^(?:find|search for|look for|check(?: if there is| if there\'s)?(?: any)?|is there any|is there a|do i have(?: any)?)\s+"
-                 r"(?:an?\s+|any\s+|the\s+)?(?:file|folder)?\s*(?:named|called)?\s*([\w.\-]+)\s*(?:file|folder)?"
+                 r"(?:an?\s+|any\s+|the\s+)?(?:file|folder)?\s*(?:named|called)?\s*((?:[\w.\-]+\s+){0,3}?[\w.\-]+)\s*(?:file|folder)?"
                  r"(?:\s+(?:on|in)\s+(?:my\s+|the\s+)?(desktop|documents|downloads))?$", t, re.I)
-    if m and m.group(1).lower() not in ("a", "an", "any", "the", "file", "folder", "named", "called", "there", "if") \
+    if m and m.group(1).lower().strip() not in ("a", "an", "any", "the", "file", "folder", "named", "called", "there", "if") \
             and (re.match(r"(?:find|search for|look for)\b", t, re.I) or m.group(2)
                  or re.search(r"\b(?:file|folder)\b", t, re.I)):   # "is there any hope" is chatter, not a search
         # "on my desktop" means the Desktop only (a OneDrive Desktop counts); no place named means search everywhere

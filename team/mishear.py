@@ -8,7 +8,7 @@ _ALARM_WORD = r"(?:alarm|alarum|alarem|alarom|timing|timings|reminder|remainder)
 def fix_misheard(text):
     """'add Jim alarum at 5' -> 'add gym alarm at 5'; 'remove remainder 1' -> 'remove reminder 1';
     'complete task2 wheel' -> 'complete task 12'. Only words that are almost never meant literally here."""
-    t = text
+    t = re.sub(r"\b(?:[A-Za-z]\s){3,}[A-Za-z]\b", lambda m: re.sub(r"\s", "", m.group(0)), text)   # "C O D E T A N T R A" -> CODETANTRA
     t = re.sub(r"\b(?:alarum|alarem|alarom|alaram)\b", "alarm", t, flags=re.I)
     t = re.sub(r"\b(?:remainder|re-?minder|remind her|remind them)s?\b",
                lambda m: "reminders" if m.group(0).lower().endswith("s") and not m.group(0).lower().endswith("her") else "reminder",
