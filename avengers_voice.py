@@ -184,7 +184,16 @@ def _sapi_speak(label, text):
     got = []
     t = threading.Thread(target=lambda: got.append(p.stdout.readline().strip()), daemon=True)
     t.start()
-    t.join(30)   # never let a stuck voice freeze the whole app
+    deadline = time.time() + 30   # never let a stuck voice freeze the whole app
+    while t.is_alive() and time.time() < deadline:
+        if _STOP.is_set():        # barge-in: you started talking, the hero stops at once
+            try:
+                p.kill()
+            except Exception:
+                pass
+            _SAPI[0] = None
+            return
+        t.join(0.05)
     if got != ["DONE"]:
         try:
             p.kill()
@@ -467,6 +476,7 @@ def speak_as(label, text, fallback=None, telugu_text=None):
     te = LANG.startswith("te") or bool(telugu_text)
     if FAST and not te:
         with _PLAY_LOCK:
+            _STOP.clear()
             try:
                 _sapi_speak(label, text[:400])
             except Exception as e:

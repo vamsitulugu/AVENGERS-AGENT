@@ -262,22 +262,10 @@ def _google_stt(audio, rate):
 
 
 def _whisper_stt(audio):
-    with _WH_LOCK:
-        if _WH[0] is None:
-            from faster_whisper import WhisperModel
-            name = os.environ.get("AVENGERS_WHISPER_TE", "small")
-            opts = {"device": "cpu", "compute_type": "int8", "cpu_threads": min(8, os.cpu_count() or 4)}
-            print(f"  Loading offline Telugu speech model '{name}' (first time downloads about 460 MB)...")
-            try:
-                _WH[0] = WhisperModel(name, local_files_only=True, **opts)
-            except Exception:
-                _WH[0] = WhisperModel(name, **opts)
-    segs, _ = _WH[0].transcribe(audio, language="te", beam_size=1, vad_filter=False,
-                                condition_on_previous_text=False, initial_prompt=TE_PROMPT, temperature=0.0)
-    parts = [s.text.strip() for s in segs
-             if not (getattr(s, "no_speech_prob", 0) > 0.6 and getattr(s, "avg_logprob", 0) < -0.7)
-             and getattr(s, "compression_ratio", 0) <= 2.4]
-    return " ".join(parts).strip()
+    """Offline backup. Each phrase is first judged Telugu or English (Tenglish speakers switch mid-sentence),
+    so an English sentence in Telugu mode is written in English, not in Telugu letters."""
+    import voice_engine
+    return voice_engine.STT_AUTO.transcribe(audio, mode=os.environ.get("AVENGERS_WHISPER_MODE", "auto")).text
 
 
 def hear(audio, rate=16000):

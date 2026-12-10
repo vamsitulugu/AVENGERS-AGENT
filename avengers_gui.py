@@ -1,5 +1,5 @@
 """
-AVENGERS Desktop Window (Phase 7)  -  run:  python avengers_gui.py
+AVENGERS Desktop Window (Phase 10: always-open ears, Tenglish)  -  run:  python avengers_gui.py
 
 A window on top of avengers_core.py (same brain, same safety rules):
   * five agent cards that light up live while an agent thinks or uses a tool
@@ -13,7 +13,9 @@ Free and local: tkinter ships with Python, nothing extra to install.
 import os
 import queue
 from team import telugu
+from team import tenglish
 from team import voice_rules
+import voice_engine
 import re
 import sys
 import threading
@@ -67,6 +69,8 @@ class App:
         self.forced = None
         self.busy = False
         self.history, self.hist_pos = [], 0
+        self.ears = None          # the always-open microphone (talk mode)
+        self.waiting_heard = []   # phrases you said while a hero was still busy: run next, never lost
         self.cards = {}
         root.title(f"AVENGERS v{core.VERSION}")
         root.geometry("1180x720")
@@ -246,10 +250,82 @@ class App:
             self.voice_var.set(True)
             core.VOICE_ON = True
             self._write("Talk mode on: say 'Hey Avengers' or a hero's name first. Say 'stop listening' to end.\n", "dim")
-            if not self.busy:
-                self._mic()
+            self._start_ears()
         else:
+            self._stop_ears()
             self._write("Talk mode off.\n", "dim")
+
+    # ------------------------------------------------------------ always-open ears (talk mode)
+    _EAR_TEXT = {"listening": "listening - speak now", "hearing": "hearing you...", "muted": "hero speaking...",
+                 "mic lost": "mic problem - retrying"}
+
+    def _start_ears(self):
+        if self.ears:
+            return
+        import avengers_voice
+        self.ears = voice_engine.Ears(self._on_utterance,
+                                      on_state=lambda st: self.q.put(("status", "mic", self._EAR_TEXT.get(st, st))),
+                                      on_barge=avengers_voice.stop_speaking)
+        core.SPEAK_HOOK = (self.ears.mute, self.ears.unmute)
+        self.ears.start()
+
+    def _stop_ears(self):
+        ears, self.ears = self.ears, None
+        core.SPEAK_HOOK = None
+        if ears:
+            ears.stop()
+        self.q.put(("status", "mic", ""))
+
+    def _on_utterance(self, audio):
+        """Runs on the ears' own thread for every finished phrase, while the heroes may still be busy."""
+        voice_rules.ON_SLEEP = lambda: setattr(self, "awake_until", 0)
+        self.q.put(("status", "mic", "understanding..."))
+        try:
+            heard, shown, took = self._understand(audio)
+            cmd = self._accept(heard, talk=True)
+            if cmd:
+                self.q.put(("out", f"  (speech to text took {took:.1f}s)\n"))
+                if shown:
+                    self.q.put(("out", f"  You said: {shown}\n"))
+                self.q.put(("heard", cmd))
+        finally:
+            if self.ears:
+                self.q.put(("status", "mic", self._EAR_TEXT.get(self.ears.state, "listening - speak now")))
+
+    def _understand(self, audio):
+        """audio -> (English command, what you said in Roman letters or '', seconds).
+        Telugu mode: Google Telugu first, offline Whisper (Telugu or English per phrase) if it fails.
+        Tenglish ('test1 file remove cheyyu') is turned into the English command by strict rules here."""
+        t0 = time.time()
+        shown = ""
+        if telugu.ENABLED:
+            orig = telugu.hear(audio)
+        else:
+            orig = core.transcribe(audio)
+        heard = orig
+        if orig and tenglish.is_tenglish(orig):
+            shown = telugu.romanize(orig) if telugu.has_telugu(orig) else orig
+            heard = core.understand_tenglish(orig)
+        return heard, shown, time.time() - t0
+
+    def _accept(self, heard, talk):
+        """The command to run, or None (noise, chatter, or nobody was called in hands-free mode)."""
+        if not heard or heard.lower().strip(" .!?,") in voice_engine.NOISE_TEXT:
+            return None
+        cmd = core.parse_wake(heard)
+        if talk and re.fullmatch(r"\W*(?:beep\W*)+|\W*(?:you|thank you|thanks for watching|hmm|uh|um)\W*", heard, re.I):
+            return None   # background noise
+        if talk:   # hands-free: only act when called, or shortly after you were just talking to us
+            called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
+            if not (called or voice_rules.waiting() or time.time() < getattr(self, "awake_until", 0)):
+                return None
+            from team.mishear import is_command
+            if not (called or voice_rules.waiting() or is_command(heard)
+                    or re.match(r"\W*(?:gather|assemble|yes|no|in the (?:morning|evening)|at night)\b", heard, re.I)):
+                self.q.put(("out", f"  (ignored, not a command: {heard[:60]})\n"))   # chatter never reaches the AI model
+                return None
+            self.awake_until = time.time() + 30
+        return cmd or heard
 
     def _set_busy(self, busy):
         self.busy = busy
@@ -370,6 +446,9 @@ class App:
 
     # ------------------------------------------------------------ mic
     def _mic(self):
+        if self.ears:
+            self._write("  The mic is already open in Talk mode. Just speak.\n", "dim")
+            return
         if self.busy or getattr(self, "_mic_job", False):
             return   # one listener at a time: two queued mic jobs made it hear its own voice
         self._mic_job = True
@@ -422,30 +501,8 @@ class App:
                 if not talk:
                     self.q.put(("out", "  Heard nothing. Try again, closer and a little louder.\n"))
                 return
-            t0 = time.time()
-            shown = ""
-            if telugu.ENABLED:   # Telugu / Telugu+English: heard in Telugu, understood as an English command
-                orig = telugu.hear(audio)
-                heard = telugu.to_english_command(orig) if orig else ""
-                shown = telugu.romanize(orig) if telugu.has_telugu(orig) else ""
-            else:
-                heard = core.transcribe(audio)
-            took = time.time() - t0
-            cmd = core.parse_wake(heard)
-            if talk and re.fullmatch(r"\W*(?:beep\W*)+|\W*(?:you|thank you|thanks for watching|hmm|uh|um)\W*", heard, re.I):
-                return   # background noise
-            if talk:   # hands-free: only act when called, or shortly after you were just talking to us
-                called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
-                if not (called or voice_rules.waiting() or time.time() < getattr(self, "awake_until", 0)):
-                    return
-                from team.mishear import is_command
-                if not (called or voice_rules.waiting() or is_command(heard)
-                        or re.match(r"\W*(?:gather|assemble|yes|no)\b", heard, re.I)):
-                    self.q.put(("out", f"  (ignored, not a command: {heard[:60]})\n"))   # chatter never reaches the AI model
-                    return
-                self.awake_until = time.time() + 30
-            if cmd:
-                heard = cmd
+            heard, shown, took = self._understand(audio)
+            heard = self._accept(heard, talk)
             if not heard:
                 self.q.put(("out", "  Heard nothing clear. Try again.\n"))
                 return
@@ -554,6 +611,7 @@ class App:
                     item[3].set()
                 elif kind == "talkoff":
                     self.talk_var.set(False)
+                    self._stop_ears()
                     self._write("  Talk mode switched off because the mic failed.\n", "dim")
                 elif kind == "delask":
                     self._delete_popup(item[1])
@@ -567,7 +625,12 @@ class App:
                 elif kind == "heard":
                     if self.talk_var.get() and core.STOP_ANY.search(item[1]) and len(item[1].split()) <= 8:
                         self.talk_var.set(False)
+                        self._stop_ears()
                         self._write("  Talk mode off (you said the stop phrase).\n", "dim")
+                        continue
+                    if self.busy and self.ears:   # a hero is still working: this phrase runs right after him
+                        self.waiting_heard.append(item[1])
+                        self._write(f"  Heard (next in line): {item[1]}\n", "dim")
                         continue
                     self.entry.delete(0, "end")
                     self.entry.insert(0, item[1])
@@ -584,7 +647,9 @@ class App:
                     if self.jobs.empty():
                         self._set_busy(False)
                         self.entry.focus_set()
-                        if self.talk_var.get():   # keep the conversation going: listen again after the answer
+                        if self.waiting_heard:   # something you said while he was busy: run it now
+                            self.q.put(("heard", self.waiting_heard.pop(0)))
+                        elif self.talk_var.get() and not self.ears:   # old one-phrase mic: listen again after the answer
                             self.root.after(900, lambda: self.talk_var.get() and not self.busy and self._mic())
         except queue.Empty:
             pass

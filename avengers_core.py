@@ -620,19 +620,47 @@ def speak(text: str) -> str:
     return f"Spoke {min(len(text), 500)} characters."
 
 
+SPEAK_HOOK = None        # (on_start, on_end): the always-open mic is muted while any hero speaks
+_SPEAKING = [0]
+_SPEAK_LOCK = threading.Lock()
+
+
+def _speaking(delta):
+    with _SPEAK_LOCK:
+        _SPEAKING[0] = max(0, _SPEAKING[0] + delta)
+        n = _SPEAKING[0]
+    hook = SPEAK_HOOK
+    if hook and ((delta > 0 and n == 1) or (delta < 0 and n == 0)):
+        try:
+            hook[0 if delta > 0 else 1]()
+        except Exception:
+            pass
+
+
+def telugu_line(text):
+    """Telugu mode: English reply -> (Roman Tenglish for the screen, Telugu letters for the voice).
+    Hand-written Tenglish first (instant, offline, sounds like a friend); Google translation only for unknown lines."""
+    from team import telugu, tenglish
+    r = tenglish.reply(text)
+    if r:
+        return r
+    import avengers_voice
+    return telugu.render(avengers_voice.clean_for_speech(avengers_voice.say_naturally(text)))
+
+
 def say(label, text):
     """Speak in `label`'s own voice (edge-tts); falls back to the Windows voice. Blocks until finished.
-    In Telugu mode the reply is also shown in Roman Telugu and spoken by the Telugu voice."""
+    In Telugu mode the reply is also shown in Roman Tenglish and spoken by the Telugu voice."""
     te = None
     try:
         from team import telugu
         if telugu.ENABLED:
-            import avengers_voice
-            roman, te = telugu.render(avengers_voice.clean_for_speech(avengers_voice.say_naturally(text)))
+            roman, te = telugu_line(text)
             if roman:
                 print(paint(f"  Telugu> {roman}", "1;93"))
     except Exception:
         te = None
+    _speaking(+1)
     try:
         import avengers_voice
         avengers_voice.speak_as(label, text, fallback=speak, telugu_text=te)
@@ -641,6 +669,8 @@ def say(label, text):
             speak(text)
         except Exception:
             pass
+    finally:
+        _speaking(-1)
 
 
 FOLLOWUP = (None, 0.0)   # (label, time): the hero who just asked "anything else?" keeps the conversation for a while
@@ -1781,15 +1811,36 @@ def spoken_numbers(text):
                   text, flags=re.I)
 
 
+def _alarm_needs_time(text):
+    """A Tenglish alarm was asked for without a time ('alarm pettu'): ask for the time instead of guessing."""
+    from team import tenglish
+    p = tenglish.PENDING["alarm"]
+    return bool(p and time.time() - p["time"] < tenglish.PENDING_SECONDS and re.search(r"\balarm\b", text, re.I)
+                and not re.search(r"\d", text))
+
+
+def understand_tenglish(text):
+    """Tenglish / Telugu (typed or heard) -> one English command.
+    Plain English is returned untouched. Strict rules first; Google translation only for Telugu letters they miss."""
+    from team import telugu as _telugu, tenglish
+    if not tenglish.is_tenglish(text):
+        return text
+    cmd = tenglish.understand(text)
+    if cmd:
+        print(paint(f"  (understood: {cmd})", "90"))
+        return cmd
+    if _telugu.has_telugu(text):
+        text = _telugu.to_english_command(text)
+        print(paint(f"  (understood: {text})", "90"))
+    return text
+
+
 def run_request(text, chat_log, forced=None):
     """Route and answer one request (shared by typing, voice, the window and plans)."""
     global LAST_OK
     LAST_OK = False
     emit("request", label=None)
-    from team import telugu as _telugu
-    if _telugu.has_telugu(text):   # typed Telugu: understand it as an English command
-        text = _telugu.to_english_command(text)
-        print(paint(f"  (understood: {text})", "90"))
+    text = understand_tenglish(text)
     from team.mishear import fix_misheard
     text = spoken_numbers(fix_misheard(_NOTEPAD_FIX.sub("notepad", text)))   # "note pad" = notepad; Jim alarum = gym alarm
     addr = None
@@ -1857,7 +1908,7 @@ def run_request(text, chat_log, forced=None):
                 run_fast(calls, text, chat_log)
                 return
             from team.mishear import unclear
-            ask = unclear(text)
+            ask = "What time, boss? Say: 6 in the evening." if _alarm_needs_time(text) else unclear(text)
             if ask:   # a garbled alarm / reminder / task command: ask again, never let the model guess a tool or a path
                 label = addr or (FOLLOWUP[0] if FOLLOWUP[0] and time.time() - FOLLOWUP[1] < 120 else "CAPTAIN")
                 emit("route", label=label)
