@@ -81,7 +81,10 @@ def find_by_name(core, want, seconds=8):
     return out
 
 
-def make_docs(core, add_card):
+_ADMIN = re.compile(r"\b(course\s+(?:code|title|name|number)|credits?|instructors?|professor|semester|syllabus|page\s+\d+)\b", re.I)
+
+
+def make_docs(core, add_card, load=None):
     def _load(path, part):
         try:
             p = core.safe_path(str(path).strip().strip("<>\"' "))
@@ -151,21 +154,32 @@ def make_docs(core, add_card):
         except json.JSONDecodeError:
             raw = []
         deck_name = (str(deck).strip() or p.stem)[:40].strip()
-        seen, added = set(), 0
+        seen, added, dupes = set(), 0, 0
+        if load:   # questions already in this deck are never added twice (re-running a part is safe)
+            try:
+                seen = {str(c["q"]).strip().lower() for c in load(core, "flashcards.json", []) if c.get("deck") == deck_name.lower()}
+            except Exception:
+                seen = set()
         for item in raw if isinstance(raw, list) else []:
             if not isinstance(item, dict):
                 continue
             q, a = str(item.get("q", "")).strip(), str(item.get("a", "")).strip()
-            if len(q.split()) < 4 or len(a) < 2:   # "Course Title" style cards are not worth studying
+            if len(q.split()) < 4 or len(a) < 2 or _ADMIN.search(q):   # "Course Title" style cards are not worth studying
                 continue
-            if q and a and q.lower() not in seen and not add_card(q, a, deck_name).startswith("ERROR"):
+            if q.lower() in seen:
+                dupes += 1
+                continue
+            if q and a and not add_card(q, a, deck_name).startswith("ERROR"):
                 seen.add(q.lower()); added += 1
             if added >= k:
                 break
+        if not added and dupes:
+            return f"No new flashcards: all {dupes} from part {n} of {p.name} are already in deck '{deck_name.lower()}'."
         if not added:
             return "ERROR: the model did not produce usable flashcards. Try again or use a smaller part."
         more = f" There are {len(parts)} parts; say part {n + 1} for the next." if len(parts) > 1 and n < len(parts) else ""
-        return f"Added {added} flashcards from {p.name} (part {n} of {len(parts)}) to deck '{deck_name.lower()}'.{more}"
+        skipped = f" Skipped {dupes} already in the deck." if dupes else ""
+        return f"Added {added} flashcards from {p.name} (part {n} of {len(parts)}) to deck '{deck_name.lower()}'.{skipped}{more}"
     return read_document, doc_summary, doc_flashcards
 
 
@@ -221,6 +235,8 @@ def make_reminders(core, load, save):
             time.sleep(20)
 
     def start():
+        if getattr(core, "REMINDER_THREAD", True) is False:   # tests turn the background ringer off so they can tick by hand
+            return
         if state["thread"] is None or not state["thread"].is_alive():
             state["thread"] = threading.Thread(target=_loop, daemon=True)
             state["thread"].start()
@@ -315,7 +331,7 @@ ROUTE_RULES = [
 
 def install(core, load, save, add_card):
     funcs = {}
-    for fn in (*make_docs(core, add_card), *make_reminders(core, load, save), *make_card_admin(core, load, save)):
+    for fn in (*make_docs(core, add_card, load), *make_reminders(core, load, save), *make_card_admin(core, load, save)):
         funcs[fn.__name__] = fn
     for name, (desc, props, req) in SPEC.items():
         core.TOOLS[name] = (funcs[name], core._tool(name, desc, props, req))

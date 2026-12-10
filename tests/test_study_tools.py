@@ -7,6 +7,7 @@ from team import life_tools as lt, study_tools as st
 
 class Base(unittest.TestCase):
     def setUp(self):
+        core.REMINDER_THREAD = False
         self._d = tempfile.TemporaryDirectory(); self._old = core.DATA_DIR; core.DATA_DIR = Path(self._d.name)
         self.home = Path(tempfile.mkdtemp(dir=Path.home())); self._oh = core.HOME
     def tearDown(self):
@@ -121,3 +122,19 @@ class TestCardQualityAndDelete(Base):
         self.assertTrue(delete("99").startswith("ERROR"))
         self.assertEqual(delete("1"), "Deleted flashcard #1.")
         self.assertTrue(delete(deck="x").startswith("Deleted deck") or delete(deck="x").startswith("ERROR"))
+
+
+class TestNoDuplicates(Base):
+    def test_rerunning_a_part_adds_nothing_twice(self):
+        f = self.home / "y.txt"; f.write_text("Ohm's law says V = IR.", encoding="utf-8")
+        add = lt.make_flashcards(core)[0]
+        _, _, fl = st.make_docs(core, add, lt._load)
+        orig = core.call_model
+        core.call_model = lambda *a, **k: {"content": '[{"q":"What does Ohm law state about voltage?","a":"V = IR"},{"q":"What is the course code of this subject?","a":"X1"}]'}
+        try:
+            self.assertIn("Added 1 flashcards", fl(str(f)))
+            again = fl(str(f))
+            self.assertTrue(again.startswith("No new flashcards"), again)
+            self.assertEqual(len(lt._load(core, "flashcards.json", [])), 1)
+        finally:
+            core.call_model = orig
