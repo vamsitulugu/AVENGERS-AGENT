@@ -1232,6 +1232,13 @@ def _clause(text, default_target=None):
 def fast_command(text):
     """Strict, instant command understanding for the common voice/typed commands. None = ask the model."""
     text = POLITE.sub("", text.strip())
+    try:   # study / reminder / quiz phrases are understood by strict rules, never by the model
+        from team.fast_study import study_fast
+        sf = study_fast(text)
+        if sf:
+            return sf
+    except Exception as _e:
+        print(f"  [study rules skipped: {_e}]")
     default_target = None
     mp = re.match(r"^(?:in|into|on)\s+(?:the\s+)?(\w+)(?:\s+(?:window|app))?\s*[,.]?\s+(?=(?:type|write)\b)", text, re.I)
     if mp and mp.group(1).lower() in APPS:
@@ -1345,8 +1352,15 @@ def present(label, how, user_text, reply, actions, chat_log):
 
 
 def run_fast(calls, user_text, chat_log):
+    global LAST_OK
+    if calls[0][0] == "SAY":
+        LAST_OK = False
+        msg = calls[0][2]["msg"]
+        print(paint("\n[Captain America] (rule)", SPECIALISTS["CAPTAIN"]["color"]) + "\n  " + msg)
+        if VOICE_ON:
+            say("CAPTAIN", msg)
+        return
     if calls[0][0] == "CLARIFY":
-        global LAST_OK
         LAST_OK = False
         msg = "I did not catch exactly what to type. Say: type, then the exact words."
         print(paint("\n[Core] (voice rule)", "97") + "\n  " + msg)
@@ -1775,7 +1789,7 @@ def run_request(text, chat_log, forced=None):
                 return
             calls = fast_command(text)
             if calls:
-                if addr and calls[0][0] != "CLARIFY":
+                if addr and calls[0][0] not in ("CLARIFY", "SAY"):
                     if all(n in SPECIALISTS[addr]["tools"] for _, n, _ in calls):
                         calls = [(addr, n, a) for _, n, a in calls]   # the character you called does it himself
                     else:
