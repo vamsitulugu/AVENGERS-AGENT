@@ -15,6 +15,7 @@ class FuzzyFindTests(unittest.TestCase):
             (self.home / d).mkdir()
         (self.home / "Desktop" / "CodeTantra.lnk").write_text("x")
         (self.home / "Desktop" / "Blender 5.3.lnk").write_text("x")
+        (self.home / "Desktop" / "OS").mkdir()
         p = mock.patch.object(core, "HOME", self.home)
         p.start()
         self.addCleanup(p.stop)
@@ -49,6 +50,19 @@ class FuzzyFindTests(unittest.TestCase):
 
     def test_spaced_letters_joined(self):
         self.assertIn("CODETANTRA", fix_misheard("find C O D E T A N T R A on my desktop"))
+
+    def test_short_name_oes_finds_OS(self):
+        out = core.find_files("oes", "desktop")
+        self.assertTrue(out.splitlines()[-1].endswith("OS"), out)
+        self.assertNotIn("Blender", out)
+
+    def test_telugu_distap_meeda_oes(self):
+        from team import tenglish
+        said = "na distap meeda oes ane phail emaina unda unte cheppu"
+        cmd = tenglish.understand(said)
+        self.assertEqual(cmd, "check if there is any file named oes on my desktop")
+        r = core.fast_command(cmd)
+        self.assertEqual(r[0][2], {"pattern": "oes", "folder": "desktop"})
 
 
 if __name__ == "__main__":

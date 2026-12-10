@@ -456,8 +456,9 @@ def _fuzzy_name(needle: str, stem: str) -> bool:
     """True if a name is spelled almost like what was heard: 'kodtantra' ~ 'CodeTantra'. Needs a close match, not a loose one."""
     import difflib
     cand = _loose(stem)
-    if len(cand) < 5 or abs(len(cand) - len(needle)) > 3 or cand[0] != needle[0] and cand[:2] not in ("co", "ko"):
-        return False
+    if len(cand) < 2 or len(needle) < 2 or abs(len(cand) - len(needle)) > (3 if len(needle) >= 5 else 1) \
+            or cand[0] != needle[0] and cand[:2] not in ("co", "ko"):
+        return False   # short names ("oes" ~ "OS") may differ by one letter only
     sm = difflib.SequenceMatcher(None, needle, cand)
     return sm.real_quick_ratio() >= 0.8 and sm.quick_ratio() >= 0.8 and sm.ratio() >= 0.8
 
@@ -501,7 +502,7 @@ def find_files(pattern: str, folder: str = "~") -> str:
                         seen.add(full); exact.append(full)
                     elif len(partial) < 30 and (pattern.lower().strip("*") in low or loose.startswith(needle)):
                         seen.add(full); partial.append(full)
-                    elif len(fuzzy) < 10 and len(needle) >= 5 and _fuzzy_name(needle, Path(name).stem):
+                    elif len(fuzzy) < 10 and _fuzzy_name(needle, Path(name).stem):
                         seen.add(full); fuzzy.append(full)   # spelled differently ("kod tantra" -> CodeTantra)
                 if time.time() > deadline:
                     timed_out = True

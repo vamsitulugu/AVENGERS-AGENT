@@ -40,8 +40,8 @@ _add("DROP", "cheyyu", "cheyyi", "cheyandi", "cheyyandi", "chey", "cheyava", "ch
 _add("ALARM", "alarm", "alarams", "alaram", "alarum", "timing", "timings", "alarmu")
 _add("REMINDER", "reminder", "reminders", "remainder", "remainders", "remindar")
 _add("TASK", "task", "tasks", "taskulu", "taasks")
-_add("FILE", "file", "files")
-_add("FOLDER", "folder", "folders")
+_add("FILE", "file", "files", "phail", "pail", "fyle", "phile")
+_add("FOLDER", "folder", "folders", "pholdar", "poldar", "pholder")
 _add("YES", "yes", "yeah", "yep", "avunu", "avnu", "haa", "haan", "sare", "ok", "okay", "okey", "sarey")
 _add("NO", "no", "nope", "vaddu", "vaddhu", "vaddandi", "kadu", "kaadu", "aapu", "apu", "ledu", "cheyyaddu", "cheyaddu",
      "cheyyakandi", "cheyakandi", "cheyoddu", "cheyyoddu", "oddu", "teseyaddu", "tiseyaddu", "dont")
@@ -54,7 +54,7 @@ _add("ANE", "ane", "anna", "ante", "anu")
 _add("FILLER", "ahh", "ah", "aa", "ee", "oka", "the", "a", "an", "my", "naa", "naaku", "naku", "nee", "mee", "nenu", "meeru",
      "koncham", "kontha", "please", "pls", "plz", "ra", "raa", "ri", "bro", "anna", "boss", "bossu", "sir", "so", "ani",
      "anukuntunanu", "anukuntunna", "anukunta", "kani", "kaani", "ippudu", "ipudu", "ippude", "anni", "annee", "motham",
-     "ki", "ku", "ni", "ne", "lo", "nunchi", "tho", "to", "and", "then", "um", "uh", "vellali", "vellanu", "velthunna",
+     "ki", "ku", "ni", "ne", "lo", "emaina", "emanna", "meeda", "meda", "medha", "paina", "lona", "na", "nunchi", "tho", "to", "and", "then", "um", "uh", "vellali", "vellanu", "velthunna",
      "ayithe", "aithe", "kuda", "kooda", "okasari", "once", "me", "for", "at", "on", "in", "of", "can", "you", "could",
      "would", "will", "gantalaku", "gantaku", "gantaki", "gantalaki", "ganta", "gantalu", "clock", "oclock", "kosam", "ippatiki",
      "ipatiki", "chesi", "chesthe", "ante", "ela", "enti", "pettu", "that", "it", "is", "this", "okate")
@@ -66,7 +66,8 @@ _PARTS = {"evening": "in the evening", "sayantram": "in the evening", "saayantra
 _PARTS = {canon(k): v for k, v in _PARTS.items()}
 _WHAT = {"gym": "gym", "jim": "gym", "study": "study", "medicine": "medicine", "tablet": "medicine", "tablets": "medicine",
          "wake": "wake up", "class": "class", "meeting": "meeting", "exam": "exam", "water": "water"}
-_WHERE = {"desktop": "desktop", "documents": "documents", "downloads": "downloads", "download": "downloads", "document": "documents"}
+_WHERE = {**{w: "desktop" for w in ("distap", "distop", "disktop", "dekstop", "destop", "desctop", "dasktop", "deskstop", "desktap")},
+          "desktop": "desktop", "documents": "documents", "downloads": "downloads", "download": "downloads", "document": "documents"}
 _APPS = {"notepad", "chrome", "calculator", "paint", "edge", "explorer", "word", "excel", "powerpoint", "settings", "spotify", "vscode"}
 
 _NUMWORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
