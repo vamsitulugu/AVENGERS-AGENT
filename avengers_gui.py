@@ -317,9 +317,11 @@ class App:
             return None   # background noise
         if talk:   # hands-free: only act when called, or shortly after you were just talking to us
             called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
-            if not (called or voice_rules.waiting() or time.time() < getattr(self, "awake_until", 0)):
-                return None
             from team.mishear import is_command
+            if not (called or voice_rules.waiting() or time.time() < getattr(self, "awake_until", 0)):
+                if is_command(heard):   # a real command that was not dropped silently: say why
+                    self.q.put(("out", f"  (not called yet: say 'Hey Avengers' or a hero's name first. Heard: {heard[:60]})\n"))
+                return None
             if not (called or voice_rules.waiting() or is_command(heard)
                     or re.match(r"\W*(?:gather|assemble|yes|no|in the (?:morning|evening)|at night)\b", heard, re.I)):
                 self.q.put(("out", f"  (ignored, not a command: {heard[:60]})\n"))   # chatter never reaches the AI model
@@ -550,6 +552,8 @@ class App:
             except Exception as e:
                 print(f"ERROR: {type(e).__name__}: {e}")
             finally:
+                if self.talk_var.get():   # the awake window starts when the heroes finish talking, not when you called them
+                    self.awake_until = time.time() + 45
                 try:
                     tasks, mem = core.list_tasks(), core.recall()
                 except Exception:
