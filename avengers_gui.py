@@ -692,10 +692,44 @@ class App:
             self._all_idle()
 
 
+CRASH_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "avengers_crash.log")
+
+
+def _log_error(kind, exc_type, exc, tb):
+    """The window takes over print(), so an error that closes it would vanish. Write it to a file and the console too."""
+    import traceback
+    text = f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] {kind}\n" + "".join(traceback.format_exception(exc_type, exc, tb))
+    try:
+        with open(CRASH_LOG, "a", encoding="utf-8") as f:
+            f.write(text)
+    except Exception:
+        pass
+    try:
+        sys.__stderr__.write(text)
+    except Exception:
+        pass
+
+
 def main():
+    import faulthandler
+    try:   # even a hard crash inside a sound or speech library leaves its trace in avengers_crash.log
+        faulthandler.enable(open(CRASH_LOG, "a", encoding="utf-8"))
+    except Exception:
+        pass
+    sys.excepthook = lambda t, e, tb: _log_error("crash", t, e, tb)
+    threading.excepthook = lambda a: _log_error(f"error in thread {a.thread.name if a.thread else ''}",
+                                                a.exc_type, a.exc_value, a.exc_traceback)
     root = tk.Tk()
-    App(root)
-    root.mainloop()
+    root.report_callback_exception = lambda t, e, tb: _log_error("window error", t, e, tb)
+    try:
+        App(root)
+        root.mainloop()
+    except BaseException:
+        _log_error("crash", *sys.exc_info())
+        raise
+    finally:
+        sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
+        print("AVENGERS window closed.")
 
 
 if __name__ == "__main__":

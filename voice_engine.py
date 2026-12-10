@@ -243,9 +243,10 @@ class Ears:
         while self._run.is_set():
             try:
                 import sounddevice as sd
-            except ImportError:
+            except Exception as e:   # not installed, or its sound driver (PortAudio) cannot load
                 self._set("mic lost")
-                print("  Voice packages missing. Run:  pip install faster-whisper sounddevice numpy")
+                print(f"  Microphone library could not load ({type(e).__name__}: {e}). "
+                      "Run:  pip install --force-reinstall sounddevice")
                 return
             dev = os.environ.get("AVENGERS_MIC")
             try:
