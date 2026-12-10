@@ -453,7 +453,9 @@ def _loose(s: str) -> str:
 
 
 def find_files(pattern: str, folder: str = "~") -> str:
-    """Find files/folders whose name contains `pattern`. folder can be 'desktop', 'documents', 'downloads' or a path."""
+    """Find files/folders by name. folder can be 'desktop', 'documents', 'downloads' or a path.
+    An exact name ('test1', 'test one', 'Test_1', with or without an extension) wins; otherwise names that
+    contain or start with it. Hidden and cache folders (.gradle, .cache ...) are never searched."""
     want_name = (folder or "~").strip().strip("~\\/ ").lower()
     named = want_name if want_name in ("desktop", "documents", "downloads") else ""
     if named:
@@ -461,44 +463,48 @@ def find_files(pattern: str, folder: str = "~") -> str:
         label = f"your {named.capitalize()}"
         if not starts:
             return f"ERROR: I could not find your {named.capitalize()} folder."
+        stages = [starts]
     else:
         root = HOME if (folder or "~").strip() in ("~", "") else safe_path(folder)
         if not root.is_dir():
             return f"ERROR: not a folder: {root}"
-        starts = [root]
         label = str(root)
-        if root == HOME:   # home-wide: the usual folders first (OneDrive ones too), the rest after
-            first = [r for n in ("desktop", "documents", "downloads") for r in _known_folder_roots(n)]
-            starts = first + [root]
-    # the agent's own folders are never what the user is looking for
-    skip = set(SKIP_DIRS) | {"avengers", "avengers_data"}
+        usual = [r for n in ("desktop", "documents", "downloads") for r in _known_folder_roots(n)]
+        stages = [usual, [root]] if root == HOME and usual else [[root]]   # usual folders first; the rest only if needed
+    skip = set(SKIP_DIRS) | {"avengers", "avengers_data", "site-packages", "program files", "windows"}
     needle = _loose(pattern.strip("*"))
     if not needle:
         return "ERROR: tell me a name to look for."
-    results, seen = [], set()
+    exact, partial, seen = [], [], set()
     deadline = time.time() + 20
     timed_out = False
-    for start in starts:
-        for dirpath, dirnames, filenames in os.walk(start):
-            dirnames[:] = [d for d in dirnames if d.lower() not in skip]
-            for name in filenames + dirnames:
-                if needle in _loose(name):
+    for stage in stages:
+        for start in stage:
+            for dirpath, dirnames, filenames in os.walk(start):
+                dirnames[:] = [d for d in dirnames if d.lower() not in skip and not d.startswith(".")]
+                for name in filenames + dirnames:
                     full = str(Path(dirpath) / name)
-                    if full not in seen:
-                        seen.add(full)
-                        results.append(full)
-                        if len(results) >= 30:
-                            return "\n".join(results) + "\n(showing the first 30 matches)"
-            if time.time() > deadline:
-                timed_out = True
+                    if full in seen:
+                        continue
+                    low, loose = name.lower(), _loose(name)
+                    if loose == needle or _loose(Path(name).stem) == needle:
+                        seen.add(full); exact.append(full)
+                    elif len(partial) < 30 and (pattern.lower().strip("*") in low or loose.startswith(needle)):
+                        seen.add(full); partial.append(full)
+                if time.time() > deadline:
+                    timed_out = True
+                    break
+            if timed_out:
                 break
-        if timed_out:
-            break
-    if not results:
-        where = f" in {label}" if named else ""
-        return f"No matches for '{pattern}'{where}." + ("\n(INCOMPLETE: stopped after 20 seconds)" if timed_out else "")
+        if exact or timed_out:
+            break   # found by its exact name in the usual folders: no need to walk the whole home folder
     note = "\n(INCOMPLETE: stopped after 20 seconds, there may be more matches)" if timed_out else ""
-    return "\n".join(results) + note
+    if exact:
+        return "\n".join(exact[:30]) + note
+    if partial:
+        return "No exact match. Names that contain it:\n" + "\n".join(partial[:30]) + note
+    where = f" in {label}" if named else ""
+    return f"No matches for '{pattern}'{where}." + note
 
 
 # ---- Black Widow: web research
