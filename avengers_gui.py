@@ -83,6 +83,13 @@ class App:
         print(f"AVENGERS Core v{core.VERSION}  |  model: {core.MODEL}  |  type /help for commands")
         print("Ask in plain words, or use the mic button. Click an agent card to force that agent.")
         self._submit_job(("panels",))
+        if os.environ.get("AVENGERS_AUTOTALK", "1") != "0":   # start hands-free: just say "Hey Avengers"
+            self.root.after(2500, self._auto_talk)
+
+    def _auto_talk(self):
+        if not self.talk_var.get():
+            self.talk_var.set(True)
+            self._toggle_talk()
 
     # ------------------------------------------------------------ layout
     def _build(self):

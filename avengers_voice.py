@@ -145,20 +145,25 @@ def _kokoro_synth(text, label, path):
 
 # ------------------------------------------------------------------ instant voice (built into Windows, offline)
 # Used when AVENGERS_VOICE_ENGINE=fast
-ENGINE = os.environ.get("AVENGERS_VOICE_ENGINE", "online").lower()   # online | fast (Windows) | natural (Kokoro)
+ENGINE = os.environ.get("AVENGERS_VOICE_ENGINE", "fast").lower()   # fast (Windows, instant) | online (nicer, slower, needs internet) | natural (Kokoro)
 FAST = ENGINE == "fast" and sys.platform == "win32"
 if ENGINE == "online":
     _KOKORO_BROKEN[0] = True   # skip the slow local model, go straight to the online voices
 _SAPI_RATE = {"IRON_MAN": 2, "CAPTAIN": 0, "SPIDER_MAN": 3, "HULK": -2, "BLACK_WIDOW": 1, "CHAT": 1}
+_SAPI_PITCH = {"IRON_MAN": "medium", "CAPTAIN": "low", "SPIDER_MAN": "high", "HULK": "x-low", "BLACK_WIDOW": "medium", "CHAT": "medium"}
 _SAPI_SCRIPT = r"""
 Add-Type -AssemblyName System.Speech
 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
 while (($line = [Console]::In.ReadLine()) -ne $null) {
   try {
-    $rate, $gender, $b64 = $line.Split('|')
-    $s.SelectVoiceByHints($gender)
+    $rate, $gender, $pitch, $b64 = $line.Split('|')
+    try { $s.SelectVoiceByHints($gender) } catch {}
     $s.Rate = [int]$rate
-    $s.Speak([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)))
+    $txt = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+    try {
+      $esc = [Security.SecurityElement]::Escape($txt)
+      $s.SpeakSsml("<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><prosody pitch='$pitch'>$esc</prosody></speak>")
+    } catch { try { $s.Speak($txt) } catch {} }
   } catch {}
   [Console]::Out.WriteLine('DONE'); [Console]::Out.Flush()
 }
@@ -174,10 +179,19 @@ def _sapi_speak(label, text):
         p = _SAPI[0] = subprocess.Popen(["powershell", "-NoProfile", "-Command", _SAPI_SCRIPT], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     gender = "Female" if label == "BLACK_WIDOW" else "Male"
-    p.stdin.write(f"{_SAPI_RATE.get(label, 1)}|{gender}|{base64.b64encode(text.encode('utf-8')).decode()}\n")
+    p.stdin.write(f"{_SAPI_RATE.get(label, 1)}|{gender}|{_SAPI_PITCH.get(label, 'medium')}|{base64.b64encode(text.encode('utf-8')).decode()}\n")
     p.stdin.flush()
-    if p.stdout.readline().strip() != "DONE":
-        raise RuntimeError("Windows voice stopped")
+    got = []
+    t = threading.Thread(target=lambda: got.append(p.stdout.readline().strip()), daemon=True)
+    t.start()
+    t.join(30)   # never let a stuck voice freeze the whole app
+    if got != ["DONE"]:
+        try:
+            p.kill()
+        except Exception:
+            pass
+        _SAPI[0] = None
+        raise RuntimeError("Windows voice stopped or took too long")
 
 
 def prewarm_kokoro():
