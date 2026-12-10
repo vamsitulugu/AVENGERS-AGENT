@@ -31,7 +31,7 @@ class VoiceRules(unittest.TestCase):
         self.assertEqual(self.removed, [self.dir / "old stuff"])
 
     def test_no_or_other_speech_keeps_it(self):
-        for answer in ("no", "what time is it"):
+        for answer in ("no",):
             vr.handle("delete old stuff folder")
             vr.handle(answer)
             vr.handle("yes remove it")
@@ -54,3 +54,20 @@ class VoiceRules(unittest.TestCase):
     def test_unclear_delete_never_reaches_the_model(self):
         self.assertEqual(vr.handle("test one on desktop, delete it now please")[0], "SAY")
         self.assertEqual(self.removed, [])
+
+    def test_noise_does_not_cancel(self):
+        vr.handle("delete old stuff folder")
+        vr.handle("Beep.")
+        vr.handle("Yes, you can remove that folder.")
+        self.assertEqual(self.removed, [self.dir / "old stuff"])
+
+    def test_long_spoken_phrases(self):
+        for said in ("Please, could you please delete the folder which is named with the old stuff?",
+                     "Hey kid, can you please delete the folder old stuff?"):
+            vr.PENDING = None
+            vr.handle(said)
+            self.assertIsNotNone(vr.PENDING, said)
+
+    def test_dont_delete_never_asks(self):
+        vr.handle("do not delete the folder old stuff")
+        self.assertIsNone(vr.PENDING)

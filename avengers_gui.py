@@ -398,6 +398,8 @@ class App:
                 return
             heard = core.transcribe(audio)
             cmd = core.parse_wake(heard)
+            if talk and re.fullmatch(r"\W*(?:beep\W*)+|\W*(?:you|thank you|thanks for watching|hmm|uh|um)\W*", heard, re.I):
+                return   # background noise
             if talk:   # hands-free: only act when called, or shortly after you were just talking to us
                 called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
                 if not (called or voice_rules.waiting() or time.time() < getattr(self, "awake_until", 0)):
@@ -411,6 +413,8 @@ class App:
             self.q.put(("heard", heard))
         except Exception as e:
             self.q.put(("out", f"ERROR: {type(e).__name__}: {e}\n"))
+            if talk:
+                self.q.put(("talkoff",))
         finally:
             if stream is not None:
                 try:
@@ -505,6 +509,9 @@ class App:
                     item[2]["ok"] = messagebox.askyesno("AVENGERS needs your permission", item[1] + "\n\nAllow?", parent=self.root)
                     self._write("  -> allowed\n" if item[2]["ok"] else "  -> denied\n", "ok" if item[2]["ok"] else "bad")
                     item[3].set()
+                elif kind == "talkoff":
+                    self.talk_var.set(False)
+                    self._write("  Talk mode switched off because the mic failed.\n", "dim")
                 elif kind == "delask":
                     self._delete_popup(item[1])
                 elif kind == "deldone":

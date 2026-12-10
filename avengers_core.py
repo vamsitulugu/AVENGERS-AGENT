@@ -1776,7 +1776,7 @@ def run_request(text, chat_log, forced=None):
         if not forced:
             vr = voice_rules.handle(text)
             if vr:
-                label = addr or "CAPTAIN"
+                label = addr or (FOLLOWUP[0] if FOLLOWUP[0] and time.time() - FOLLOWUP[1] < 120 else "CAPTAIN")
                 emit("route", label=label)
                 if vr[0] == "ALARM":
                     run_fast([("CAPTAIN", "reminder_add", {"text": vr[1][0], "time": vr[1][1], "repeat": vr[1][2]})], text, chat_log)

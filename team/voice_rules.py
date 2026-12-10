@@ -160,15 +160,18 @@ def handle(text):
     """None = not ours. ("SAY", message) or ("ALARM", (text, time, repeat))."""
     global ALARM
     t = _clean(text)
+    # "hey kid, can you please delete ..." (a misheard name before the verb). Only harmless filler words may be skipped.
+    t = re.sub(r"^(?:(?:hey|kid|hulk|iron|man|spider|peter|captain|avengers|boss|ok|okay|please|can|could|would|will|you)\b[\s,]*)+(?=(?:delete|remove)\b)",
+               "", t, flags=re.I)
     low = re.sub(r"[,.!?]", "", t.lower()).strip()
     if PENDING and time.time() - PENDING["time"] < EXPIRY:
-        if re.fullmatch(r"(?:yes|yeah)(?: boss)?(?: (?:you can|please|go ahead and))? (?:remove|delete)(?: (?:it|that|this|the folder|the file))?", low):
+        if re.fullmatch(r"(?:yes|yeah)(?: boss)?(?: (?:you can|you may|please|go ahead and))* (?:remove|delete)"
+                        r"(?: (?:it|that|this|the))?(?: (?:folder|file))?", low):
             return "SAY", decide(PENDING["id"], True)
-        if re.match(r"(?:no|cancel|don'?t|keep it|stop)\b", low):
+        if re.match(r"(?:no|cancel|don'?t|do not|keep it|stop)\b", low):
             return "SAY", decide(PENDING["id"], False)
-        if low in ("yes", "yeah", "ok", "okay"):
-            return "SAY", "To be sure, say: yes, remove it. Or say no."
-        decide(PENDING["id"], False)   # anything else cancels, then runs normally
+        if not re.match(r"(?:delete|remove)\b", low):   # a new delete request replaces the old one below
+            return "SAY", "I am still waiting, boss. Say: yes, remove it. Or say no."
     if ALARM and time.time() - ALARM[3] < EXPIRY:
         m = re.fullmatch(r"(?:in the )?(morning|evening|night|am|pm|a m|p m)", low)
         if m:
@@ -196,7 +199,8 @@ def handle(text):
     m = re.search(r"\s+(?:in|on|from)\s+(?:my\s+|the\s+)?(desktop|documents|downloads)(?:\s+folder)?$", t, re.I)
     if m:
         where, t = m.group(1).lower(), t[:m.start()]
-    m = re.match(r"^(?:delete|remove)\s+(?:the\s+|that\s+|this\s+|my\s+|a\s+)?(folder|file)(?:\s+(?:called|named))?(?:\s+(.+))?$", t, re.I)
+    t = re.sub(r"\b(folder|file)\s+(?:(?:which|that)(?:\s+is|'s)?\s+)?(?:named|called|with the name)(?:\s+(?:with|as))?(?:\s+the)?(?=\s)", r"\1", t, flags=re.I)
+    m = re.match(r"^(?:delete|remove)\s+(?:the\s+|that\s+|this\s+|my\s+|a\s+)?(folder|file)(?:\s+(.+))?$", t, re.I)
     if m:
         if not m.group(2):
             return "SAY", f"Which {m.group(1).lower()}, boss? Say: delete the {m.group(1).lower()} and its name."
