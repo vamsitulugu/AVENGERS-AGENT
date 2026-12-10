@@ -86,9 +86,9 @@ export function createAvatars({ renderer, lab, command, live }) {
     normalise(holder, root, parseFloat(hOv[id]) || cfg.height);
     pivot.add(root); pivot.rotation.y = THREE.MathUtils.degToRad(parseFloat(yawOv[id]) || cfg.yaw); holder.add(pivot);
     const anchor = anchors[id], H = parseFloat(hOv[id]) || cfg.height, col = new THREE.Color(AGENT_META[id].color);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(1.25, 1.45, 64), new THREE.MeshBasicMaterial({ color: IDLE_COLOR, transparent: true, opacity: 0.7, toneMapped: false, depthWrite: false }));
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 0.95, 64), new THREE.MeshBasicMaterial({ color: IDLE_COLOR, transparent: true, opacity: 0.7, toneMapped: false, depthWrite: false }));
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; anchor.add(ring);
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.45, H * 1.5, 40, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.95, H * 1.5, 40, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
     beam.position.y = H * 0.75; anchor.add(beam);  // soft light column that switches on while this agent works
     const hit = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, H, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.name = 'hit_' + id; hit.position.y = H / 2; anchor.add(hit);
     const key = new THREE.SpotLight(0xcfeeff, 90, 18, 0.34, 0.9, 1.4), aim = new THREE.Object3D(); key.position.set(0, H * 1.5, 5); aim.position.set(0, H * 0.5, 0); anchor.add(key, aim); key.target = aim;  // narrow front-top spotlight: dark suits stay readable, no glare on the floor

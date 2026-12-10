@@ -5,13 +5,13 @@ export const CORE_POS = new THREE.Vector3(0, 0, -2);
 // TEAM RING: the five characters stand in a circle on the platform, equally spaced (72 degrees apart); each has its own live glass screen.
 // Retune the whole formation here. Units are metres, in the platform's own frame (x = right, z = towards the viewer).
 export const TEAM = {
-  radius: 5.0,     // radius of the circle the characters stand on (platform rings are at 3.6 / 6.2 / 8.6)
+  radius: 6.6,     // radius of the circle the characters stand on (platform rings are at 3.6 / 6.2 / 8.6). Originally 5.0; raise to stand closer to the desk, lower to stand further back
   face: 'out',     // 'out' = everyone faces away from the centre (faces visible from outside); 'in' = everyone faces the centre
   deskIn: 7.4,     // inner radius of the round desk (its outer edge sits on the platform's outer blue ring, r = 8.6)
   deskOut: 8.6,    // outer radius of the round desk
   deskTop: 1.4,    // height of the desk top above the platform
   panelUp: 2.55,   // height of each glass screen's centre above the platform (it stands on the desk)
-  panelFront: 3.25, // how far each screen stands in FRONT of its character (distance from the character to the desk middle)
+  panelFront: 1.65, // how far each screen stands in FRONT of its character. Keep radius + panelFront = 8.25 so the desk, keyboards and screens stay put when you move the characters
   panelW: 3.4,     // screen width (the gap between neighbouring screens on the desk is about 9 m)
 };
 // Order around the circle (seen from above, left to right across the front): Iron Man, Captain America, Spider-Man (back), Hulk, Black Widow.
