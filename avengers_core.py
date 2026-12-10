@@ -424,22 +424,65 @@ def write_file(path: str, content: str) -> str:
     return f"Wrote {p}"
 
 
+def _known_folder_roots(name: str):
+    """Real Desktop / Documents / Downloads folders, including OneDrive-moved ones and the Windows registry location."""
+    name = name.lower().strip()
+    bases = [HOME] + sorted(HOME.glob("OneDrive*"))
+    roots = [b / n for b in bases for n in ("Desktop", "Documents", "Downloads") if (b / n).is_dir()]
+    try:   # where Windows itself says they are (registry), in case they were moved somewhere else under your folder
+        from team import voice_rules
+        roots += voice_rules.roots()
+    except Exception:
+        pass
+    out = []
+    for r in roots:
+        n = r.name.lower()
+        if n == name or (name == "documents" and n == "personal"):
+            try:
+                out.append(safe_path(str(r)))
+            except PermissionError:
+                pass
+    return list(dict.fromkeys(out))
+
+
+def _loose(s: str) -> str:
+    """'test one', 'Test 1', 'test_1' all become 'test1'."""
+    words = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+    s = re.sub(r"\b(" + "|".join(words) + r")\b", lambda m: str(words.index(m.group(1))), s.lower())
+    return re.sub(r"[\s_\-.]+", "", s)
+
+
 def find_files(pattern: str, folder: str = "~") -> str:
-    """Find files/folders whose name contains `pattern` inside your user folder."""
-    root = safe_path(folder)
-    if not root.is_dir():
-        return f"ERROR: not a folder: {root}"
-    needle = pattern.lower().strip("*")
+    """Find files/folders whose name contains `pattern`. folder can be 'desktop', 'documents', 'downloads' or a path."""
+    want_name = (folder or "~").strip().strip("~\\/ ").lower()
+    named = want_name if want_name in ("desktop", "documents", "downloads") else ""
+    if named:
+        starts = _known_folder_roots(named)
+        label = f"your {named.capitalize()}"
+        if not starts:
+            return f"ERROR: I could not find your {named.capitalize()} folder."
+    else:
+        root = HOME if (folder or "~").strip() in ("~", "") else safe_path(folder)
+        if not root.is_dir():
+            return f"ERROR: not a folder: {root}"
+        starts = [root]
+        label = str(root)
+        if root == HOME:   # home-wide: the usual folders first (OneDrive ones too), the rest after
+            first = [r for n in ("desktop", "documents", "downloads") for r in _known_folder_roots(n)]
+            starts = first + [root]
+    # the agent's own folders are never what the user is looking for
+    skip = set(SKIP_DIRS) | {"avengers", "avengers_data"}
+    needle = _loose(pattern.strip("*"))
+    if not needle:
+        return "ERROR: tell me a name to look for."
     results, seen = [], set()
     deadline = time.time() + 20
-    first = [root / n for n in ("Desktop", "Documents", "Downloads")] if root == HOME else []
-    order = [d for d in first if d.is_dir()] + [root]
     timed_out = False
-    for start in order:
+    for start in starts:
         for dirpath, dirnames, filenames in os.walk(start):
-            dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS]
+            dirnames[:] = [d for d in dirnames if d.lower() not in skip]
             for name in filenames + dirnames:
-                if needle in name.lower():
+                if needle in _loose(name):
                     full = str(Path(dirpath) / name)
                     if full not in seen:
                         seen.add(full)
@@ -451,8 +494,11 @@ def find_files(pattern: str, folder: str = "~") -> str:
                 break
         if timed_out:
             break
+    if not results:
+        where = f" in {label}" if named else ""
+        return f"No matches for '{pattern}'{where}." + ("\n(INCOMPLETE: stopped after 20 seconds)" if timed_out else "")
     note = "\n(INCOMPLETE: stopped after 20 seconds, there may be more matches)" if timed_out else ""
-    return ("\n".join(results) or "No matches.") + note
+    return "\n".join(results) + note
 
 
 # ---- Black Widow: web research
@@ -1261,8 +1307,8 @@ def _clause(text, default_target=None):
     if m and m.group(1).lower() not in ("a", "an", "any", "the", "file", "folder", "named", "called", "there", "if") \
             and (re.match(r"(?:find|search for|look for)\b", t, re.I) or m.group(2)
                  or re.search(r"\b(?:file|folder)\b", t, re.I)):   # "is there any hope" is chatter, not a search
-        # always search from home: find_files looks in Desktop/Documents/Downloads first, and a OneDrive Desktop is found too
-        return ("IRON_MAN", "find_files", {"pattern": m.group(1), "folder": "~"})
+        # "on my desktop" means the Desktop only (a OneDrive Desktop counts); no place named means search everywhere
+        return ("IRON_MAN", "find_files", {"pattern": m.group(1), "folder": (m.group(2) or "~").lower()})
     m = re.match(r"^remember(?:\s+that)?\s+(.+)$", t, re.I)
     if m:
         return ("CAPTAIN", "remember", {"fact": m.group(1).strip()})
