@@ -42,3 +42,15 @@ class VoiceRules(unittest.TestCase):
             vr.handle("delete old stuff folder")
             vr.handle("yes remove it")
         self.assertEqual(self.removed, [])
+
+    def test_spoken_variants_find_the_folder(self):
+        (self.dir / "test1").mkdir()
+        for said in ("delete the folder test1 in my " + self.dir.name, "test one folder delete", "delete the folder test one"):
+            vr.PENDING = None
+            out = vr.handle(said)
+        self.assertIn("test1", out[1])
+        self.assertIsNotNone(vr.PENDING)
+
+    def test_unclear_delete_never_reaches_the_model(self):
+        self.assertEqual(vr.handle("test one on desktop, delete it now please")[0], "SAY")
+        self.assertEqual(self.removed, [])

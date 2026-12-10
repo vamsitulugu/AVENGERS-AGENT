@@ -376,6 +376,7 @@ class App:
     def _do_mic(self):
         voice_rules.ON_ASK = lambda p: self.q.put(("delask", p))
         voice_rules.ON_DONE = lambda: self.q.put(("deldone",))
+        voice_rules.ON_SLEEP = lambda: setattr(self, "awake_until", 0)
         talk = self.talk_var.get()
         stream = None
         try:

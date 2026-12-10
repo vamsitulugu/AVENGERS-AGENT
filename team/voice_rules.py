@@ -4,6 +4,7 @@ from pathlib import Path
 
 ON_ASK = None    # the window sets these to open / close its pop-up
 ON_DONE = None
+ON_SLEEP = None
 PENDING = None   # {"id", "path", "time"}: one delete waiting for yes/no
 ALARM = None     # (text, hour, repeat, time): waiting for "morning" or "evening"
 EXPIRY = 60
@@ -23,26 +24,53 @@ def waiting():
 # ---------------------------------------------------------------- delete
 def roots():
     home = Path.home()
-    out = [base / n for base in (home, home / "OneDrive") for n in ("Desktop", "Documents", "Downloads")]
-    return [p for p in out if p.is_dir()]
+    bases = [home] + sorted(home.glob("OneDrive*"))
+    out = [base / n for base in bases for n in ("Desktop", "Documents", "Downloads")] + _windows_folders()
+    return list(dict.fromkeys(p for p in out if p.is_dir()))
+
+
+def _windows_folders():
+    """Where Windows itself says Desktop / Documents / Downloads are (they may be moved into OneDrive)."""
+    if os.name != "nt":
+        return []
+    out = []
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+            for value in ("Desktop", "Personal", "{374DE290-123F-4565-9164-39C4925E467B}"):
+                try:
+                    out.append(Path(os.path.expandvars(winreg.QueryValueEx(key, value)[0])))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def _is_link(p):
+    """Symlink or junction. OneDrive's own cloud markers are NOT links and must stay findable."""
+    return p.is_symlink() or getattr(os.lstat(p), "st_reparse_tag", 0) == 0xA0000003
 
 
 def _norm(s):
-    return re.sub(r"[\s_\-.]+", "", s.lower())
+    words = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+    s = re.sub(r"\b(" + "|".join(words) + r")\b", lambda m: str(words.index(m.group(1))), s.lower())
+    return re.sub(r"[\s_\-.]+", "", s)
 
 
-def find(name, kind=""):
+def find(name, kind="", where=""):
     """Exact name (ignoring case, spaces, _ - .) up to two levels inside Desktop/Documents/Downloads."""
     want, hits, top = _norm(name), [], roots()
     here = Path(__file__).resolve()
     for root in top:
+        if where and root.name.lower() != where:
+            continue
         for p in list(root.glob("*")) + list(root.glob("*/*")):
-            if p.name.startswith(".") or p.is_symlink() or p in top or p in here.parents:
+            if p.name.startswith(".") or _is_link(p) or p in top or p in here.parents:
                 continue
             if (kind == "folder" and not p.is_dir()) or (kind == "file" and not p.is_file()):
                 continue
-            if os.path.realpath(p) != os.path.abspath(p) and os.name == "nt":
-                continue   # junction or link
             if _norm(p.name) == want or (p.is_file() and _norm(p.stem) == want):
                 hits.append(p)
     return hits
@@ -94,11 +122,11 @@ def decide(pid, yes):
     return f"Done boss. {p['path'].name} is in the Recycle Bin."
 
 
-def _ask_delete(name, kind):
+def _ask_delete(name, kind, where=""):
     global PENDING
-    hits = find(name, kind)
+    hits = find(name, kind, where)
     if not hits:
-        return f"I found nothing called {name} in Desktop, Documents or Downloads."
+        return f"I found nothing called {name}. I looked in: " + "; ".join(str(r) for r in roots())
     if len(hits) > 1:
         return "I found more than one, so I removed nothing: " + "; ".join(str(h) for h in hits[:5])
     PENDING = {"id": str(time.time()), "path": hits[0], "time": time.time()}
@@ -147,6 +175,12 @@ def handle(text):
             what, hour, repeat, _ = ALARM
             ALARM = None
             return "ALARM", (what, hour + ("am" if m.group(1) in ("morning", "am", "a m") else "pm"), repeat)
+    if low in ("avengers", "are you there", "please respond", "can you hear me", "are you listening"):
+        return "SAY", "Yes boss, I am here. What can we do for you?"
+    if re.fullmatch(r"(?:(?:captain|hulk|iron man|team|avengers) )?(?:you can go(?: now)?|that is all|dismissed|go to rest)", low):
+        if ON_SLEEP:
+            ON_SLEEP()
+        return "SAY", "Okay boss. Call me when you need me."
     a = _alarm_request(t)
     if a:
         what, hour, suffix, repeat = a
@@ -154,12 +188,24 @@ def handle(text):
             return "ALARM", (what, hour + (suffix or ""), repeat)
         ALARM = (what, hour, repeat, time.time())
         return "SAY", f"Boss, {hour} in the morning or evening?"
+    # "delete the folder test1 on my desktop" / "test one in desktop. please delete that"
+    where = ""
+    m = re.match(r"^(.+?)\s+(?:in|on)\s+(?:my\s+|the\s+)?(desktop|documents|downloads)\b[\s.,]*(?:please\s+)?(?:delete|remove)\s+(?:it|that|this)$", t, re.I)
+    if m:
+        return "SAY", _ask_delete(m.group(1).strip(), "", m.group(2).lower())
+    m = re.search(r"\s+(?:in|on|from)\s+(?:my\s+|the\s+)?(desktop|documents|downloads)(?:\s+folder)?$", t, re.I)
+    if m:
+        where, t = m.group(1).lower(), t[:m.start()]
     m = re.match(r"^(?:delete|remove)\s+(?:the\s+|that\s+|this\s+|my\s+|a\s+)?(folder|file)(?:\s+(?:called|named))?(?:\s+(.+))?$", t, re.I)
     if m:
         if not m.group(2):
             return "SAY", f"Which {m.group(1).lower()}, boss? Say: delete the {m.group(1).lower()} and its name."
-        return "SAY", _ask_delete(m.group(2).strip(), m.group(1).lower())
+        return "SAY", _ask_delete(m.group(2).strip(), m.group(1).lower(), where)
     m = re.match(r"^(?:delete|remove)\s+(?:the\s+|my\s+)?(.+?)\s+(folder|file)$", t, re.I)
     if m and m.group(1).lower() not in ("that", "this"):
-        return "SAY", _ask_delete(m.group(1).strip(), m.group(2).lower())
+        return "SAY", _ask_delete(m.group(1).strip(), m.group(2).lower(), where)
+    # never let the model guess paths for a delete it was not clearly told
+    if (re.search(r"\b(delete|remove)\b", low) and (where or re.search(r"\b(folder|file|desktop|documents|downloads|that)\b", low))
+            and not re.search(r"\b(task|reminder|list|flash ?card|card|deck|routine|medicine|note|memory)s?\b", low)):
+        return "SAY", "I removed nothing, boss. Say: delete the folder, then its name."
     return None
