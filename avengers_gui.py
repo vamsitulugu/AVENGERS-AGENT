@@ -415,6 +415,9 @@ class App:
                 called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
                 if not (called or voice_rules.waiting() or time.time() < getattr(self, "awake_until", 0)):
                     return
+                if not (called or voice_rules.waiting() or len(heard.split()) > 2 or core.fast_command(heard)
+                        or re.match(r"\W*(?:gather|assemble|yes|no)\b", heard, re.I)):
+                    return
                 self.awake_until = time.time() + 30
             if cmd:
                 heard = cmd

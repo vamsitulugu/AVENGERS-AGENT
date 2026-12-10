@@ -1018,6 +1018,8 @@ ROLL_LINES = [
 
 def is_rollcall(text):
     t = text.strip()
+    if parse_wake(t) == "":
+        return True
     if re.match(r"^\W*(?:gather(?: up| the team)?|assemble|team assemble)\W*$", t, re.I):
         return True
     if re.match(r"^\W*(?:hi+|hello+|hey+)\W+(?:all\W+)?(?:avengers|everyone|heroes|team)\W*$", t, re.I):

@@ -178,7 +178,7 @@ def handle(text):
             what, hour, repeat, _ = ALARM
             ALARM = None
             return "ALARM", (what, hour + ("am" if m.group(1) in ("morning", "am", "a m") else "pm"), repeat)
-    if low in ("avengers", "are you there", "please respond", "can you hear me", "are you listening"):
+    if low in ("are you there", "please respond", "can you hear me", "are you listening"):
         return "SAY", "Yes boss, I am here. What can we do for you?"
     if re.fullmatch(r"(?:(?:captain|hulk|iron man|team|avengers) )?(?:you can go(?: now)?|that is all|dismissed|go to rest)", low):
         if ON_SLEEP:
