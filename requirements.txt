@@ -45,6 +45,9 @@ websockets==12.0
 comtypes==1.2.0; sys_platform == 'win32'
 anthropic==0.64.0
 gradio_client==1.12.1
-jsonschema==4.25.1edge-tts>=6.1.9
+jsonschema==4.25.1
+edge-tts>=6.1.9
 pypdf
 SpeechRecognition>=3.10
+faster-whisper
+sounddevice

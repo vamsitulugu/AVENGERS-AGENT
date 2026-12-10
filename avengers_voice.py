@@ -381,11 +381,62 @@ def _play_audio_powershell(path):
 
 
 _PERSISTENT_OK = [True]
+_DIRECT_OK = [os.environ.get("AVENGERS_PLAYER", "direct") != "powershell"]
+PLAY_RATE = 24000
+
+
+def _decode(path):
+    """mp3 / wav -> mono float32 samples. Uses PyAV, which faster-whisper already installed (no new package)."""
+    import numpy as np
+    try:
+        from faster_whisper.audio import decode_audio
+        return decode_audio(path, sampling_rate=PLAY_RATE)
+    except Exception:   # a newer/older PyAV than faster-whisper expects: decode with PyAV directly
+        import av
+        parts = []
+        with av.open(path) as box:
+            rs = av.AudioResampler(format="s16", layout="mono", rate=PLAY_RATE)
+            for frame in box.decode(audio=0):
+                for f in rs.resample(frame) or []:
+                    parts.append(f.to_ndarray().reshape(-1))
+            for f in rs.resample(None) or []:
+                parts.append(f.to_ndarray().reshape(-1))
+        return (np.concatenate(parts).astype("float32") / 32768.0) if parts else np.zeros(0, "float32")
+
+
+def _play_direct(path):
+    """Play straight from Python through the speakers (sounddevice, same library as the mic).
+    The hidden PowerShell media player never learned the clip length without a window, gave up after 8 s
+    and closed the clip before it made a sound: that was the silent Telugu voice."""
+    import sounddevice as sd
+    audio = _decode(path)
+    if audio is None or not len(audio):
+        raise RuntimeError("empty audio")
+    dev = os.environ.get("AVENGERS_SPEAKER")
+    dev = int(dev) if dev and dev.isdigit() else (dev or None)
+    sd.play(audio, PLAY_RATE, device=dev)
+    end = time.time() + len(audio) / PLAY_RATE + 2.0
+    try:
+        while time.time() < end:
+            if _STOP.is_set():          # barge-in: you started talking
+                return
+            st = sd.get_stream()
+            if not st.active:
+                return
+            time.sleep(0.03)
+    finally:
+        sd.stop()
 
 
 def _play_audio(path):
-    """Play an mp3 and block until it ends. Persistent PowerShell player first; one-shot PowerShell as the backup.
+    """Play an mp3 and block until it ends. Direct Python playback first; PowerShell players only as a backup.
     (The old MCI player is gone: your Windows cannot load its driver, error 266.)"""
+    if _DIRECT_OK[0]:
+        try:
+            return _play_direct(path)
+        except Exception as e:
+            _DIRECT_OK[0] = False
+            _warn(f"direct playback failed ({type(e).__name__}: {e}); trying the PowerShell player")
     if sys.platform == "win32" and _PERSISTENT_OK[0]:
         try:
             return _PS_PLAYER.play(path)
@@ -446,7 +497,7 @@ def split_sentences(text, min_len=16, max_len=220):
 
 def prewarm():
     """Start the player and the voice model in the background so the first sentence has no start-up delay."""
-    if sys.platform == "win32":
+    if sys.platform == "win32" and not _DIRECT_OK[0]:
         threading.Thread(target=lambda: _safe(_PS_PLAYER.start), daemon=True).start()
     prewarm_kokoro()
 
