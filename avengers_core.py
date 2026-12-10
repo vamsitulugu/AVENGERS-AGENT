@@ -1336,7 +1336,9 @@ def present(label, how, user_text, reply, actions, chat_log):
             import avengers_voice
             global FOLLOWUP
             ok = not actions or all(a[2] for a in actions)
-            if label != "CHAT" and actions:   # a hero did real work: he talks to you about it, live, and asks what next
+            quiet = how.startswith("voice rule") and all(a[0].startswith(("routine_", "list_", "water_", "sleep_", "med_", "expense_",
+                                                           "daily_", "flashcard_", "reminder_", "doc_")) for a in actions)
+            if label != "CHAT" and actions and not quiet:   # a hero did real work: he talks to you about it, live, and asks what next
                 line = avengers_voice.persona_line(label, user_text, _speakable(reply), ok, _fast_call, acked=bool(_ACKED.get(label)),
                                             tools=[a[0] for a in actions])
                 print(paint(f"  [{spec['title']} says] ", spec["color"]) + line)

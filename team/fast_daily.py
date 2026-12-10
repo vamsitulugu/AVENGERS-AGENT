@@ -38,7 +38,7 @@ def daily_one(t, low):
     if m:
         name = (m.group(1) or "")
         return [_c("routine_show", routine="" if name in ("my", "the", "all", "today", "me", "show", "list") else name)]
-    m = re.match(r"^(?:done|tick(?: off)?|check off|completed?|finished|i (?:did|finished|completed|have done|just did)|mark)\s+(?:my\s+)?(.+?)"
+    m = re.match(r"^(?:done(?:\s+with)?|tick(?: off)?|check off|completed?|finished|i (?:did|finished|completed|have done|just did)|mark)\s+(?:my\s+)?(.+?)"
                  r"(?:\s+(?:in|from|for|on)\s+(?:my\s+)?(\w+)\s+routine)?(?:\s+(?:as\s+)?done)?$", low)
     if m:
         item = m.group(1).strip()
