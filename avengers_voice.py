@@ -458,13 +458,13 @@ def say_naturally(text):
     return re.sub(r"\s+([.,])", r"\1", text).strip()
 
 
-def speak_as(label, text, fallback=None):
+def speak_as(label, text, fallback=None, telugu_text=None):
     """Speak `text` in `label`'s voice, sentence by sentence: sentence 2 is prepared while sentence 1 plays.
     `fallback(text)` (the plain Windows voice) is used only for a part that no voice engine could do."""
     text = clean_for_speech(say_naturally(text))
     if not text:
         return
-    te = LANG.startswith("te")
+    te = LANG.startswith("te") or bool(telugu_text)
     if FAST and not te:
         with _PLAY_LOCK:
             try:
@@ -474,7 +474,7 @@ def speak_as(label, text, fallback=None):
                 if fallback:
                     fallback(text)
         return
-    chunks = split_sentences(text, min_len=16)
+    chunks = split_sentences(telugu_text if telugu_text else text, min_len=16)
     q = queue.Queue(maxsize=3)
     prewarm()
 
@@ -484,7 +484,9 @@ def speak_as(label, text, fallback=None):
                 break
             try:
                 say, is_te = c, False
-                if te:
+                if telugu_text:
+                    is_te = True                  # already Telugu (everyday English words kept), no second translation
+                elif te:
                     tt = to_telugu(c)
                     if tt:
                         say, is_te = tt, True      # else: the English line is read by the English voice
@@ -492,7 +494,7 @@ def speak_as(label, text, fallback=None):
             except Exception as e:
                 _warn(f"voice failed ({type(e).__name__}: {e}). Using the plain Windows voice. "
                       "Check your internet / VPN.")
-                q.put((" ".join(chunks[i:]), None))   # the rest goes to the fallback voice
+                q.put((text if telugu_text else " ".join(chunks[i:]), None))   # the rest goes to the fallback voice
                 break
         q.put(None)
 

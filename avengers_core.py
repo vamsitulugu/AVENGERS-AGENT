@@ -621,10 +621,21 @@ def speak(text: str) -> str:
 
 
 def say(label, text):
-    """Speak in `label`'s own voice (edge-tts); falls back to the Windows voice. Blocks until finished."""
+    """Speak in `label`'s own voice (edge-tts); falls back to the Windows voice. Blocks until finished.
+    In Telugu mode the reply is also shown in Roman Telugu and spoken by the Telugu voice."""
+    te = None
+    try:
+        from team import telugu
+        if telugu.ENABLED:
+            import avengers_voice
+            roman, te = telugu.render(avengers_voice.clean_for_speech(avengers_voice.say_naturally(text)))
+            if roman:
+                print(paint(f"  Telugu> {roman}", "1;93"))
+    except Exception:
+        te = None
     try:
         import avengers_voice
-        avengers_voice.speak_as(label, text, fallback=speak)
+        avengers_voice.speak_as(label, text, fallback=speak, telugu_text=te)
     except Exception:
         try:
             speak(text)
@@ -1775,6 +1786,10 @@ def run_request(text, chat_log, forced=None):
     global LAST_OK
     LAST_OK = False
     emit("request", label=None)
+    from team import telugu as _telugu
+    if _telugu.has_telugu(text):   # typed Telugu: understand it as an English command
+        text = _telugu.to_english_command(text)
+        print(paint(f"  (understood: {text})", "90"))
     from team.mishear import fix_misheard
     text = spoken_numbers(fix_misheard(_NOTEPAD_FIX.sub("notepad", text)))   # "note pad" = notepad; Jim alarum = gym alarm
     addr = None

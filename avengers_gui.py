@@ -12,6 +12,7 @@ Free and local: tkinter ships with Python, nothing extra to install.
 """
 import os
 import queue
+from team import telugu
 from team import voice_rules
 import re
 import sys
@@ -83,6 +84,9 @@ class App:
         print(f"AVENGERS Core v{core.VERSION}  |  model: {core.MODEL}  |  type /help for commands")
         print("Ask in plain words, or use the mic button. Click an agent card to force that agent.")
         self._submit_job(("panels",))
+        if telugu.saved_on() or os.environ.get("AVENGERS_TELUGU") == "1":
+            self.te_var.set(True)
+            self._toggle_telugu()
         if os.environ.get("AVENGERS_AUTOTALK", "1") != "0":   # start hands-free: just say "Hey Avengers"
             self.root.after(2500, self._auto_talk)
 
@@ -107,7 +111,7 @@ class App:
                        bg=PANEL, fg=FG, selectcolor=CARD, activebackground=PANEL, activeforeground=FG
                        ).pack(side="bottom", anchor="w", padx=14)
         self.te_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(left, text="Telugu voices", variable=self.te_var, command=self._toggle_telugu,
+        tk.Checkbutton(left, text="Telugu mode (talk + replies)", variable=self.te_var, command=self._toggle_telugu,
                        bg=PANEL, fg=FG, selectcolor=CARD, activebackground=PANEL, activeforeground=FG
                        ).pack(side="bottom", anchor="w", padx=14)
         self.talk_var = tk.BooleanVar(value=False)
@@ -225,13 +229,17 @@ class App:
 
     def _toggle_telugu(self):
         import avengers_voice
-        avengers_voice.set_language("te" if self.te_var.get() else "en")
-        if self.te_var.get():
+        on = self.te_var.get()
+        avengers_voice.set_language("te" if on else "en")
+        telugu.ENABLED = on
+        telugu.save(on)
+        if on:
             core.VOICE_ON = True
             self.voice_var.set(True)
-            self._write("Telugu voices on. The heroes speak Telugu (needs internet). You still talk to me in English.\n", "dim")
+            self._write("Telugu mode on. Talk in Telugu or Telugu+English. Replies show in Roman Telugu "
+                        "(the yellow Telugu> lines) and are spoken in Telugu. Needs internet.\n", "dim")
         else:
-            self._write("English voices on.\n", "dim")
+            self._write("English mode on.\n", "dim")
 
     def _toggle_talk(self):
         if self.talk_var.get():
@@ -415,7 +423,13 @@ class App:
                     self.q.put(("out", "  Heard nothing. Try again, closer and a little louder.\n"))
                 return
             t0 = time.time()
-            heard = core.transcribe(audio)
+            shown = ""
+            if telugu.ENABLED:   # Telugu / Telugu+English: heard in Telugu, understood as an English command
+                orig = telugu.hear(audio)
+                heard = telugu.to_english_command(orig) if orig else ""
+                shown = telugu.romanize(orig) if telugu.has_telugu(orig) else ""
+            else:
+                heard = core.transcribe(audio)
             took = time.time() - t0
             cmd = core.parse_wake(heard)
             if talk and re.fullmatch(r"\W*(?:beep\W*)+|\W*(?:you|thank you|thanks for watching|hmm|uh|um)\W*", heard, re.I):
@@ -436,6 +450,8 @@ class App:
                 self.q.put(("out", "  Heard nothing clear. Try again.\n"))
                 return
             self.q.put(("out", f"  (speech to text took {took:.1f}s)\n"))
+            if shown:
+                self.q.put(("out", f"  You said: {shown}\n"))
             self.q.put(("heard", heard))
         except Exception as e:
             self.q.put(("out", f"ERROR: {type(e).__name__}: {e}\n"))
