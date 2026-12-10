@@ -22,6 +22,9 @@ from tkinter import messagebox
 import requests
 
 import avengers_core as core
+import computer_service.launcher as svc_launcher
+from computer_service.gui_panel import ApprovalPanel
+from computer_service.panel_logic import Watcher
 import lab_bridge  # forwards agent events to the 3D lab (best effort, never blocks)
 
 core.USE_COLOR = False  # the window does its own colours
@@ -71,6 +74,7 @@ class App:
         core.CONFIRM_HOOK = self._confirm_from_worker
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._ollama_watch, daemon=True).start()
+        threading.Thread(target=self._start_service, daemon=True).start()
         self.root.after(50, self._poll)
         print(f"AVENGERS Core v{core.VERSION}  |  model: {core.MODEL}  |  type /help for commands")
         print("Ask in plain words, or use the mic button. Click an agent card to force that agent.")
@@ -107,6 +111,7 @@ class App:
         right = tk.Frame(self.root, bg=PANEL, width=270)
         right.pack(side="right", fill="y")
         right.pack_propagate(False)
+        self.approvals = ApprovalPanel(right, self.root, on_new=self._on_new_approval, on_message=lambda m: self.q.put(("out", f"\n{m}\n")))
         self.tasks_box = self._side_box(right, "Open tasks")
         self.mem_box = self._side_box(right, "Memory")
 
@@ -423,6 +428,22 @@ class App:
         ev.wait()
         return box.get("ok", False)
 
+    def _start_service(self):
+        """Start the computer service (if it is not already running) and switch permission questions to the Approvals panel."""
+        ok, _ = svc_launcher.ensure_running()
+        if ok:
+            core.APPROVAL_PANEL = True
+            Watcher(lambda snap: self.q.put(("approvals", snap))).start()
+            self.q.put(("out", "  Computer service ready. Permission requests appear in the Approvals panel (right side).\n"))
+        else:
+            self.q.put(("out", "  Computer service could not start. Run start_computer_service.bat to see why. "
+                               "Commands and file writes are refused without it.\n"))
+
+    def _on_new_approval(self, p):
+        self._write(f"\n[PERMISSION] {p.get('description', '')}\n", "perm")
+        if core.VOICE_ON:
+            threading.Thread(target=lambda: core.say("CHAT", "I need your permission. Please check the screen."), daemon=True).start()
+
     def _ollama_watch(self):
         while True:
             try:
@@ -448,6 +469,8 @@ class App:
                     item[2]["ok"] = messagebox.askyesno("AVENGERS needs your permission", item[1] + "\n\nAllow?", parent=self.root)
                     self._write("  -> allowed\n" if item[2]["ok"] else "  -> denied\n", "ok" if item[2]["ok"] else "bad")
                     item[3].set()
+                elif kind == "approvals":
+                    self.approvals.update(item[1])
                 elif kind == "panels":
                     self._fill(self.tasks_box, item[1])
                     self._fill(self.mem_box, item[2])

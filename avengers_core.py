@@ -43,6 +43,7 @@ VOICE_ON = False
 EVENT_HOOK = None    # the desktop window sets this to follow what the agents are doing
 CONFIRM_HOOK = None  # the desktop window sets this to ask permission with a Yes/No dialog
 LAST_OK = True       # did the most recent request finish without a failed action?
+CURRENT_AGENT = None  # label of the hero whose tool is running (used by the computer service for its audit trail)
 
 
 def emit(kind, **info):
@@ -847,6 +848,16 @@ SPECIALISTS = {
 }
 
 
+# Phase 2: extra computer-control tools served by computer_service (ADDED to the heroes; nothing is replaced).
+# Set AVENGERS_COMPUTER_TOOLS=0 to turn them off. If the service is not running, those tools just report an ERROR.
+if os.environ.get("AVENGERS_COMPUTER_TOOLS", "1") != "0":
+    try:
+        import computer_service.core_tools as _cs_tools
+        _cs_tools.install(sys.modules[__name__])
+    except Exception as _cs_err:  # never stops the agents from starting
+        print(f"  [computer service tools not loaded: {_cs_err}]")
+
+
 def build_prompt(label):
     spec = SPECIALISTS[label]
     return (
@@ -943,6 +954,8 @@ def _fast_call(messages, temp=0.7, opts=None):
 def execute_tool(label, name, args):
     """Run one tool call safely. Returns (result_text, ok)."""
     spec = SPECIALISTS[label]
+    global CURRENT_AGENT
+    CURRENT_AGENT = label
     emit("tool", label=label, name=name)
     if name not in spec["tools"] or name not in TOOLS:
         result = f"ERROR: tool '{name}' is not available to {spec['title']}."
