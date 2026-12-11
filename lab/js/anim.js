@@ -118,7 +118,11 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
 
   // ---- holographic keyboard (floats under the wrists, keys light up when pressed)
   const kb = new THREE.Group(); kb.visible = false;   // never added to the scene: the hands use the lab's real keyboard (command.js)
-  const K = at(0, 0.6 * H, 0.25 * H + GAP + back), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
+  // The touch screen stands exactly one comfortable arm's reach from the shoulders, worked out from THIS model's own arm length and shoulder height,
+  // so every hero (small or Hulk-sized) touches it with the elbows only slightly bent: never folded up, never pushing through the glass.
+  const REACH = 0.9, HANDL = 0.24, reachD = REACH * La, dyc = 0.6 * H - mid.dot(U), dxc = 0.1 * H;
+  const Df = mid.dot(F) + Math.sqrt(Math.max(0.04 * La * La, reachD * reachD - dyc * dyc - dxc * dxc)) + HANDL * La;
+  const K = at(0, 0.6 * H, Df), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
   kb.position.copy(K); kb.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(Lf, U, F));
   const glowMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(Wk * 1.08, Dk * 1.25), glowMat(0x2fd6ff, 0.16)); plate.rotation.x = -Math.PI / 2; plate.position.y = -0.012 * La; kb.add(plate);

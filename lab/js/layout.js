@@ -1,7 +1,6 @@
-// Shared layout constant (used by command.js and anim.js so the keyboard and the hands always agree).
-// GAP = extra distance in metres between each character and its keyboard stand / desk / glass screen.
-// The characters step back by this much; the desk, keyboards and screens stay exactly where they were,
-// so the arms reach out further instead of being bent against the console. Raise it for more room (0.6 = a lot), 0 = old layout.
-export const GAP = 0.45;
-// Extra step back (metres) for individual heroes, on top of GAP. The hero + his floor ring slide back; the keyboard, stand, desk and screen do not move.
-export const BACK = { ironman: 0, captain: 0, spiderman: 0, hulk: 0.2, blackwidow: 0 };
+// Shared layout constants.
+// GAP = how far (metres) the whole team circle is pulled back from the desk, to make room for the touch screens. The desk and the glass panels stay where they were.
+// BACK = optional extra step back for one hero (his touch screen moves with him).
+// The distance between a hero and his touch screen is NOT set here: anim.js works it out from that model's own arm length (see REACH in anim.js).
+export const GAP = 0.8;
+export const BACK = { ironman: 0, captain: 0, spiderman: 0, hulk: 0, blackwidow: 0 };
