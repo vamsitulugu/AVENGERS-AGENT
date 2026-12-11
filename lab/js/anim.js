@@ -1,0 +1,295 @@
+import * as THREE from '../vendor/three.module.js';
+// Hand gestures and keyboard typing for a character (Iron Man by default).
+//  * If the .glb has a skeleton (arm / forearm / hand bones, any common naming: Mixamo, Rigify, Unreal, Blender .L/.R ...), the arms are moved
+//    with two-bone IK (works whatever the bind pose) and the fingers curl, so the REAL hands of the model type and gesture.
+//  * If the model has no usable skeleton, glowing holographic hands do the same thing instead, so the effect still shows.
+// Everything is computed in the character's own frame (left / up / forward), so a model turned with ?yaw= still works.
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const ease = (x) => x * x * (3 - 2 * x);
+
+// ------------------------------------------------------------------ finding the bones
+const tok = (n) => n.replace(/^mixamorig:?/i, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const JUNK = /twist|roll|helper|correct|ctrl|control|socket|jiggle|attach|weapon/;
+export function classify(name) {
+  const t = tok(name || ''); if (!t.length || t.some((x) => JUNK.test(x) || ['ik', 'fk', 'pole', 'target', 'end', 'nub', 'tip', 'top'].includes(x))) return null;
+  const j = t.join('');
+  let side = t.includes('left') || t.includes('l') ? 'L' : t.includes('right') || t.includes('r') ? 'R' : null;
+  if (!side) for (const x of t) {  // LHand, handL, RUpperArm ...
+    let m = x.match(/^(l|r)(hand|arm|forearm|upperarm|lowerarm|clavicle|shoulder|thumb|index|middle|ring|pinky)/) || x.match(/^(?:hand|arm|forearm|upperarm|lowerarm|clavicle|shoulder)(l|r)$/);
+    if (m) { side = m[1] === 'l' ? 'L' : 'R'; break; }
+  }
+  const finger = j.match(/(thumb|index|middle|ring|pinky|pinkie|little)/);
+  if (!side) return t.includes('head') ? { kind: 'head' } : t.includes('neck') ? { kind: 'neck' } : null;
+  if (finger && t.some((x) => /^(thumb|index|middle|ring|pinky|pinkie|little)\d*$/.test(x) || /^l?r?(thumb|index|middle|ring|pinky)/.test(x))) return { side, kind: 'finger', finger: finger[1].replace('pinkie', 'pinky').replace('little', 'pinky') };
+  if (t.some((x) => x === 'hand' || x === 'wrist' || /^hand\d*$/.test(x) || /^[lr]hand$/.test(x))) return { side, kind: 'hand' };
+  if (/forearm|lowerarm/.test(j) || (t.includes('fore') && t.includes('arm')) || (t.includes('lower') && t.includes('arm'))) return { side, kind: 'fore' };
+  if (/upperarm|uparm/.test(j) || (t.includes('upper') && t.includes('arm')) || t.some((x) => /^(arm\d*|[lr]arm)$/.test(x))) return { side, kind: 'upper' };
+  if (/clavicle|shoulder|collar/.test(j)) return { side, kind: 'clav' };
+  return null;
+}
+const depthOf = (o) => { let d = 0; for (let p = o.parent; p; p = p.parent) d++; return d; };
+const isUnder = (o, anc) => { for (let p = o.parent; p; p = p.parent) if (p === anc) return true; return false; };
+
+export function findRig(root) {
+  const c = {}; let head = null; const names = [];
+  root.traverse((o) => {
+    if (o === root) return; if (o.isBone) names.push(o.name);
+    const k = classify(o.name); if (!k) return;
+    if (k.kind === 'head') { if (!head || (o.isBone && !head.isBone)) head = o; return; }
+    if (k.kind === 'neck') return;
+    (c[k.side + '.' + k.kind] ||= []).push(o);
+  });
+  const pick = (l) => l && [...l].sort((a, b) => (b.isBone - a.isBone) || depthOf(a) - depthOf(b))[0];
+  const arms = {};
+  for (const s of ['L', 'R']) {
+    const upper = pick(c[s + '.upper']), fore = pick(c[s + '.fore']), hand = pick(c[s + '.hand']);
+    if (!upper || !fore || !hand || !isUnder(fore, upper) || !isUnder(hand, fore)) continue;
+    const fingers = {};
+    for (const f of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
+      const l = (c[s + '.finger'] || []).filter((o) => classify(o.name).finger === f && isUnder(o, hand)).sort((a, b) => depthOf(a) - depthOf(b));
+      const chain = []; for (const o of l) if (!chain.length || o.parent === chain[chain.length - 1]) chain.push(o);
+      if (chain.length) fingers[f] = chain;
+    }
+    arms[s] = { upper, fore, hand, fingers };
+  }
+  return { arms, head, boneNames: names };
+}
+
+// ------------------------------------------------------------------ the animator
+export function createAnimator({ pivot, root, holder, H, say = () => {}, label = 'IRON MAN', fingers = 1 }) {
+  pivot.updateMatrixWorld(true);
+  const rig = findRig(root), L = [], used = Object.keys(rig.arms);
+  const mode = used.length ? 'rig' : 'holo';
+  const piv = new THREE.Matrix4().copy(pivot.matrixWorld).invert();
+  const toPivot = (o, v) => o.getWorldPosition(v).applyMatrix4(piv);
+  // character frame inside the pivot: facing = where holder's +Z points
+  const F = V(0, 0, 1).applyQuaternion(pivot.quaternion.clone().invert()).normalize(), U = V(0, 1, 0), Lf = V().crossVectors(U, F).normalize();
+  const at = (l, u, f) => V().addScaledVector(Lf, l).addScaledVector(U, u).addScaledVector(F, f);
+  const wq = (o, out) => o.getWorldQuaternion(out);
+  const pq = new THREE.Quaternion(), tq = new THREE.Quaternion(), tq2 = new THREE.Quaternion();
+  const pivInvQ = () => pivot.getWorldQuaternion(pq).invert().clone();
+
+  // ---- rest data (bind pose) for every arm
+  const arm = {};
+  for (const s of used) {
+    const a = rig.arms[s], sd = s === 'L' ? 1 : -1;
+    const S = toPivot(a.upper, V()), E = toPivot(a.fore, V()), W = toPivot(a.hand, V());
+    const d = { s, sd, a, S, E, W, L1: S.distanceTo(E), L2: E.distanceTo(W) };
+    d.dirU = E.clone().sub(S).normalize(); d.dirF = W.clone().sub(E).normalize();
+    const q0 = (o) => wq(o, new THREE.Quaternion()).premultiply(pivInvQ());
+    d.qU = q0(a.upper); d.qF = q0(a.fore); d.qH = q0(a.hand);
+    // hand direction (towards the knuckles) and palm side
+    const kn = [a.fingers.middle, a.fingers.index, a.fingers.ring, a.fingers.pinky].filter(Boolean).map((c) => toPivot(c[0], V()));
+    d.dirH = kn.length ? kn.reduce((p, c) => p.add(c), V()).multiplyScalar(1 / kn.length).sub(W).normalize() : d.dirF.clone();
+    d.palm = null;
+    if (a.fingers.thumb && a.fingers.middle) {
+      const across = toPivot(a.fingers.thumb[0], V()).sub(toPivot(a.fingers.middle[0], V()));
+      d.palm = V().crossVectors(d.dirH, across).multiplyScalar(sd).normalize();
+      if (d.palm.lengthSq() < 0.5) d.palm = null;
+    }
+    d.fing = [];
+    for (const [fname, chain] of Object.entries(a.fingers)) {
+      chain.forEach((b, i) => {
+        const p0 = toPivot(b, V()), next = chain[i + 1] ? toPivot(chain[i + 1], V()) : null;
+        let dir = next ? next.sub(p0).normalize() : (d.fing.length && d.fing[d.fing.length - 1].chain === fname ? d.fing[d.fing.length - 1].dir.clone() : d.dirH.clone());
+        d.fing.push({ bone: b, chain: fname, i, dir, thumb: fname === 'thumb' });
+      });
+    }
+    arm[s] = d;
+  }
+  if (mode === 'rig') {
+    const nf = Object.values(arm).reduce((n, d) => n + d.fing.length, 0);
+    L.push(`${label} RIG: ${used.join('+')} arm${used.length > 1 ? 's' : ''}, ${nf} finger bones`);
+  } else L.push(`${label}: no arm bones found, using holographic hands` + (rig.boneNames.length ? ` (bones: ${rig.boneNames.slice(0, 40).join(', ')})` : ' (model has no skeleton)'));
+  console.info('[anim] ' + L[0]);
+  const shoulderPts = used.length ? null : null;
+  void shoulderPts;
+
+  // ---- reference measures (works with or without a rig)
+  const SL = arm.L ? arm.L.S.clone() : at(0.13 * H, 0.8 * H, 0).add(V(0, 0, 0)), SR = arm.R ? arm.R.S.clone() : at(-0.13 * H, 0.8 * H, 0);
+  const ref = { L: arm.L ? arm.L.S : SL, R: arm.R ? arm.R.S : SR };
+  if (arm.L && !arm.R) { ref.R = arm.L.S.clone().addScaledVector(Lf, -2 * arm.L.S.dot(Lf)); }   // mirror the missing side across the middle
+  if (arm.R && !arm.L) { ref.L = arm.R.S.clone().addScaledVector(Lf, -2 * arm.R.S.dot(Lf)); }
+  const La = arm.L ? arm.L.L1 + arm.L.L2 : arm.R ? arm.R.L1 + arm.R.L2 : 0.33 * H;
+  const mid = ref.L.clone().add(ref.R).multiplyScalar(0.5);
+  const hw = Math.max(0.12 * La, Math.abs(ref.L.clone().sub(ref.R).dot(Lf)) / 2);   // half the shoulder width
+
+  // ---- holographic keyboard (floats under the wrists, keys light up when pressed)
+  const kb = new THREE.Group(); kb.visible = false; pivot.add(kb);
+  const K = mid.clone().add(at(0, -0.62 * La, 0.66 * La)), Wk = 1.15 * La, Dk = 0.40 * La, COLS = 14, ROWS = 5;
+  kb.position.copy(K); kb.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(Lf, U, F));
+  const glowMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(Wk * 1.08, Dk * 1.25), glowMat(0x2fd6ff, 0.16)); plate.rotation.x = -Math.PI / 2; plate.position.y = -0.012 * La; kb.add(plate);
+  const frame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(Wk * 1.08, 0.006 * La, Dk * 1.25)), new THREE.LineBasicMaterial({ color: 0x7fe9ff, transparent: true, opacity: 0.75, toneMapped: false })); kb.add(frame);
+  const kw = Wk / COLS * 0.82, kd = Dk / ROWS * 0.8;
+  const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(kw, 0.012 * La, kd), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }), COLS * ROWS);
+  const m4 = new THREE.Matrix4(), glow = new Float32Array(COLS * ROWS), c0 = new THREE.Color(0x0b5f78), c1 = new THREE.Color(0xdfffff), cc = new THREE.Color();
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { m4.makeTranslation((c / (COLS - 1) - 0.5) * Wk * 0.96, 0, (r / (ROWS - 1) - 0.5) * Dk * 0.9); keys.setMatrixAt(r * COLS + c, m4); keys.setColorAt(r * COLS + c, c0); }
+  kb.add(keys);
+  const keyPos = (col, row) => at((0.5 - col / (COLS - 1)) * Wk * 0.96, 0, (row / (ROWS - 1) - 0.5) * Dk * 0.9).add(K);   // l axis points to the character's left, keys run the other way round (see below)
+
+  // ---- fallback: glowing hands made of boxes
+  const holo = {};
+  if (mode === 'holo') for (const s of ['L', 'R']) {
+    const g = new THREE.Group(), hs = H * 0.045, mat = glowMat(0x7fe9ff, 0.55); g.visible = false; g.userData.f = [];
+    g.add(new THREE.Mesh(new THREE.BoxGeometry(hs * 1.7, hs * 0.5, hs * 1.8), mat));
+    for (let i = 0; i < 5; i++) {
+      const f = new THREE.Group(), len = hs * (i === 0 ? 1.0 : 1.35 - Math.abs(i - 2) * 0.12); f.position.set((i === 0 ? -1 : (i - 3) * 0.42 + 0.0) * hs * (i === 0 ? 0.95 : 1), 0, hs * (i === 0 ? 0.3 : 0.9));
+      f.add(new THREE.Mesh(new THREE.BoxGeometry(hs * 0.3, hs * 0.3, len), mat)); f.children[0].position.z = len / 2; g.userData.f.push(f); g.add(f);
+    }
+    g.userData.sd = s === 'L' ? 1 : -1; pivot.add(g); holo[s] = g;
+  }
+
+  // ---- state
+  const st = { mode: 'idle', prev: 'idle', modeAt: 0, auto: true, amp: 1, sm: { L: null, R: null }, until: 0, nextIdle: 8 + Math.random() * 8, w: { L: 0, R: 0 }, kbOp: 0, tap: { L: tapNew(), R: tapNew() }, key: { L: V(), R: V() } };
+  function tapNew() { return { next: 0, col: 0, row: 2, finger: 0, env: 0, curl: [0, 0, 0, 0, 0], x: 0 }; }
+  const play = (name, secs = 3) => { st.mode = name; st.until = performance.now() / 1000 + secs; };
+
+  // ---- poses: wrist target, where the hand points, which way the palm faces, elbow hint
+  const pose = (name, s, t) => {
+    const sd = s === 'L' ? 1 : -1, S = ref[s], out = at(sd * 1, 0, 0), res = { T: null, dir: F.clone(), palm: V().copy(U).multiplyScalar(-1), pole: at(sd * 0.5, -1, -0.5).normalize(), curl: 0.15 };
+    if (name === 'type') {
+      const tp = st.tap[s], half = sd * 0.26 * Wk;                                     // each hand works its own half of the keyboard
+      const xs = half + tp.x * 0.12 * Wk, hover = 0.09 * La - tp.env * 0.05 * La;
+      res.abs = true; res.T = K.clone().add(at(xs, hover, -0.26 * La + (tp.row - 2) * 0.03 * La)); res.dir = at(0, -0.22, 1).normalize(); res.palm = at(-sd * 0.12, -1, 0).normalize(); res.curl = 0.32;
+    } else if (name === 'wave') {
+      const sway = Math.sin(t * 13) * 0.13; res.T = S.clone().add(at(sd * (0.5 + sway) * La, 0.62 * La, 0.28 * La)); res.dir = at(sd * sway * 2, 1, 0.1).normalize(); res.palm = F.clone(); res.pole = at(sd * 0.6, -0.8, -0.2).normalize(); res.curl = 0.05;
+    } else if (name === 'think') {
+      const a = t * 4.2, cx = sd < 0 ? 1 : 0;   // the right hand scrubs through a hologram in front of the chest, the left rests
+      res.T = S.clone().add(at(-sd * (0.2 + 0.1 * Math.cos(a)) * La * cx - sd * 0.1 * La * (1 - cx), (-0.05 + 0.1 * Math.sin(a)) * La, 0.74 * La)); res.dir = at(0, 0.25, 1).normalize(); res.palm = F.clone(); res.curl = 0.12;
+    } else if (name === 'explain') {   // talking with the hands: small beats in front of the chest, palms up and slightly in
+      const ph = sd * 1.7, e = 0.5 + 0.5 * Math.sin(t * 3.1 + ph), g = Math.sin(t * 5.3 + ph * 2), k = st.amp;
+      res.T = S.clone().add(at(-sd * (0.04 + 0.1 * e * k) * La, (-0.24 + 0.16 * e * k + 0.03 * g * k) * La, (0.6 + 0.1 * g * k) * La)); res.dir = at(-sd * 0.15, 0.25, 1).normalize(); res.palm = at(-sd * 0.25, 0.9, 0.15).normalize(); res.curl = 0.18 + 0.1 * e;
+    } else if (name === 'point') {   // right arm out, index finger straight, a small jab now and then
+      const jab = Math.max(0, Math.sin(t * 5.5)) * 0.05;
+      res.T = S.clone().add(at(sd * 0.08 * La, 0.14 * La, (0.86 + jab) * La)); res.dir = at(sd * 0.05, 0.1, 1).normalize(); res.palm = at(-sd, 0, 0); res.fcurl = [0.35, 0, 1, 1, 1]; res.pole = at(sd * 0.6, -1, -0.2).normalize(); res.curl = 0.9;
+    } else if (name === 'shrug') {   // both hands out, palms up, shoulders-up bounce: "no idea" / "sorry"
+      const b = 0.5 + 0.5 * Math.sin(t * 3.5);
+      res.T = S.clone().add(at(sd * 0.55 * La, (-0.46 + 0.1 * b) * La, 0.38 * La)); res.dir = at(sd * 0.6, 0.2, 0.8).normalize(); res.palm = U.clone(); res.pole = at(sd * 0.9, -0.6, -0.3).normalize(); res.curl = 0.1;
+    } else if (name === 'salute') {   // right hand to the brow
+      res.T = S.clone().add(at(-sd * 0.12 * La, 0.52 * La, 0.4 * La)); res.dir = at(-sd * 0.55, 0.15, 0.8).normalize(); res.palm = at(-sd * 0.3, -0.9, 0.3).normalize(); res.pole = at(sd * 0.9, -0.1, -0.3).normalize(); res.curl = 0.05;
+    } else if (name === 'celebrate') {   // both arms up
+      res.T = S.clone().add(at(sd * 0.38 * La, (0.78 + 0.06 * Math.sin(t * 9 + sd)) * La, 0.12 * La)); res.dir = at(sd * 0.15, 1, 0.1).normalize(); res.palm = at(-sd, 0, 0.2).normalize(); res.pole = at(sd * 0.9, -0.3, -0.2).normalize(); res.curl = 0.45;
+    } else if (name === 'smash') {   // fists pound down one after the other
+      const down = Math.max(0, Math.sin(t * 4.5 + (s === 'L' ? 0 : Math.PI)));
+      res.T = S.clone().add(at(sd * 0.28 * La, (0.3 - 0.78 * down) * La, (0.55 + 0.1 * down) * La)); res.dir = at(0, -0.4 - 0.5 * down, 1).normalize(); res.palm = at(-sd, 0, 0); res.pole = at(sd * 0.8, -0.5, -0.4).normalize(); res.curl = 1;
+    } else if (name === 'fist') {   // both fists raised and trembling
+      const tr = Math.sin(t * 38 + sd) * 0.012;
+      res.T = S.clone().add(at(sd * (0.2 + tr) * La, (0.12 + tr) * La, 0.62 * La)); res.dir = at(0, 0.3, 1).normalize(); res.palm = at(-sd, 0, 0); res.pole = at(sd * 0.8, -0.6, -0.3).normalize(); res.curl = 1;
+    } else if (name === 'thumbs') {   // right thumb up
+      res.T = S.clone().add(at(sd * 0.12 * La, 0.05 * La, 0.62 * La)); res.dir = at(0, 1, 0.3).normalize(); res.palm = at(-sd, 0, 0.2).normalize(); res.fcurl = [0, 1, 1, 1, 1]; res.pole = at(sd * 0.7, -1, -0.2).normalize(); res.curl = 1;
+    } else if (name === 'head') {   // hand to the forehead: facepalm / "oh no"
+      res.T = S.clone().add(at(-sd * 0.08 * La, 0.5 * La, 0.34 * La)); res.dir = at(-sd * 0.2, 0.7, 0.6).normalize(); res.palm = F.clone().multiplyScalar(-1); res.pole = at(sd * 0.8, -0.6, 0).normalize(); res.curl = 0.3;
+    } else if (name === 'cross') {   // arms folded: composed, confident
+      const front = s === 'R' ? 0.54 : 0.44;
+      res.T = mid.clone().add(at(-sd * 0.7 * hw, -0.38 * La, front * La)); res.dir = at(-sd * 0.8, 0, 0.5).normalize(); res.palm = F.clone().multiplyScalar(-1); res.pole = at(sd * 0.2, -1, 0.3).normalize(); res.curl = 0.35;
+    } else if (name === 'clap') {
+      const c = 0.5 + 0.5 * Math.cos(t * 10);
+      res.T = mid.clone().add(at(sd * (0.02 + 0.14 * c) * La, -0.05 * La, 0.55 * La)); res.dir = at(0, 0.5, 1).normalize(); res.palm = at(-sd, 0, 0); res.pole = at(sd * 0.7, -1, -0.2).normalize(); res.curl = 0.1;
+    } else {   // present: both palms open, offering
+      res.T = S.clone().add(at(sd * 0.32 * La, -0.34 * La + 0.04 * La * Math.sin(t * 2.6), 0.7 * La)); res.dir = F.clone(); res.palm = U.clone(); res.curl = 0.05;
+    }
+    return res;
+  };
+  const BOTH = ['type', 'present', 'explain', 'shrug', 'celebrate', 'smash', 'fist', 'cross', 'clap'], RIGHT = ['think', 'wave', 'point', 'salute', 'thumbs', 'head'];
+  const wanted = (name) => BOTH.includes(name) ? { L: 1, R: 1 } : RIGHT.includes(name) ? { L: 0, R: 1 } : { L: 0, R: 0 };
+  // a pose changes gradually: the target, direction, palm and finger curl glide from the previous pose (typing is exempt: it needs the quick taps)
+  const glide = (s, p, dt, fast) => {
+    const g = st.sm[s], k = fast ? 1 : 1 - Math.exp(-dt * 11);
+    if (!g || st.w[s] < 0.03) { st.sm[s] = { T: p.T.clone(), dir: p.dir.clone(), palm: p.palm.clone(), pole: p.pole.clone(), curl: p.curl, fcurl: p.fcurl ? p.fcurl.slice() : null }; return st.sm[s]; }
+    g.T.lerp(p.T, k); g.dir.lerp(p.dir, k).normalize(); g.palm.lerp(p.palm, k).normalize(); g.pole.lerp(p.pole, k).normalize(); g.curl += (p.curl - g.curl) * k;
+    if (p.fcurl) { g.fcurl = g.fcurl || p.fcurl.slice(); for (let i = 0; i < 5; i++) g.fcurl[i] += (p.fcurl[i] - g.fcurl[i]) * k; } else g.fcurl = null;
+    return g;
+  };
+
+  // ---- applying a pose to the real bones
+  const setWorld = (bone, finalQ) => {   // finalQ is in the pivot frame
+    bone.parent.updateWorldMatrix(true, false);
+    wq(bone.parent, tq).premultiply(pivInvQ()); bone.quaternion.copy(tq.invert().multiply(finalQ));
+    bone.updateWorldMatrix(false, true);
+  };
+  const ax = V(), cur = V(), tmpQ = new THREE.Quaternion();
+  const solveArm = (d, T, p, w) => {
+    const keepE = d.a.fore.quaternion.clone(), keepU = d.a.upper.quaternion.clone(), keepH = d.a.hand.quaternion.clone();
+    const Sl = pivot.worldToLocal(d.a.upper.getWorldPosition(V())), sh = Sl.sub(d.S); d = { ...d, S: d.S.clone().add(sh) }; if (!p.abs) T = T.clone().add(sh);   // follow the live shoulder (torso lean / breathing / clips)
+    const to = T.clone().sub(d.S), dist = to.length(), u = to.normalize(), max = (d.L1 + d.L2) * 0.998, min = Math.abs(d.L1 - d.L2) * 1.002 + 1e-4, dc = clamp(dist, min, max);
+    const a = (d.L1 * d.L1 - d.L2 * d.L2 + dc * dc) / (2 * dc), h = Math.sqrt(Math.max(0, d.L1 * d.L1 - a * a));
+    let pole = p.pole.clone().addScaledVector(u, -p.pole.dot(u)); if (pole.lengthSq() < 1e-6) pole = at(0, -1, 0).addScaledVector(u, u.y); pole.normalize();
+    const E = d.S.clone().addScaledVector(u, a).addScaledVector(pole, h), Wp = d.S.clone().addScaledVector(u, dc);
+    const dirU = E.clone().sub(d.S).normalize(), dirF = Wp.clone().sub(E).normalize();
+    const fU = new THREE.Quaternion().setFromUnitVectors(d.dirU, dirU).multiply(d.qU); setWorld(d.a.upper, fU);
+    const fF = new THREE.Quaternion().setFromUnitVectors(d.dirF, dirF).multiply(d.qF); setWorld(d.a.fore, fF);
+    // hand: point along p.dir, then roll so the palm faces p.palm
+    const sw = new THREE.Quaternion().setFromUnitVectors(d.dirH, p.dir);
+    if (d.palm) {
+      const n1 = d.palm.clone().applyQuaternion(sw), proj = (v) => v.clone().addScaledVector(p.dir, -v.dot(p.dir)).normalize();
+      const a1 = proj(n1), a2 = proj(p.palm); if (a1.lengthSq() > 0.5 && a2.lengthSq() > 0.5) { const ang = Math.atan2(V().crossVectors(a1, a2).dot(p.dir), a1.dot(a2)); sw.premultiply(tmpQ.setFromAxisAngle(p.dir, ang)); }
+    }
+    const fH = sw.clone().multiply(d.qH); setWorld(d.a.hand, fH);
+    // fingers curl towards the palm, carried with the hand
+    const handSwing = fH.clone().multiply(d.qH.clone().invert());
+    if (fingers && d.palm) for (const f of d.fing) {
+      const c = (p.fcurl ? p.fcurl[['thumb', 'index', 'middle', 'ring', 'pinky'].indexOf(f.chain)] : p.curl) ?? p.curl, ang = fingers * c * (f.thumb ? 0.55 : 1);
+      ax.crossVectors(f.dir, d.palm).normalize().applyQuaternion(handSwing);
+      f.bone.parent.updateWorldMatrix(true, false); wq(f.bone.parent, tq).premultiply(pivInvQ());
+      tq2.setFromAxisAngle(ax, ang);   // world rotation of this joint, on top of what the parent carries
+      const rest = f.bone.userData.restQ || (f.bone.userData.restQ = f.bone.quaternion.clone());
+      f.bone.quaternion.copy(tq.clone().invert().multiply(tq2).multiply(tq).multiply(rest));
+      f.bone.updateWorldMatrix(false, true);
+    }
+    if (w < 0.999) {   // blend with whatever pose the bones had (rest / clip)
+      d.a.upper.quaternion.slerp(keepU, 1 - w); d.a.fore.quaternion.slerp(keepE, 1 - w); d.a.hand.quaternion.slerp(keepH, 1 - w);
+      for (const f of d.fing) f.bone.quaternion.slerp((f.bone.userData.restQ || f.bone.quaternion), 1 - w);
+      d.a.upper.updateWorldMatrix(false, true);
+    }
+  };
+  const holoHand = (g, T, p, w, curl) => {
+    g.visible = w > 0.02; if (!g.visible) return;
+    const z = p.dir.clone().normalize(), y = p.palm.clone().multiplyScalar(-1).addScaledVector(z, p.palm.dot(z)).normalize(), x = V().crossVectors(y, z).normalize();
+    g.position.copy(T); g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+    g.userData.f.forEach((f, i) => { f.rotation.x = (p.fcurl ? p.fcurl[i] : curl) * 1.3; });
+    g.children.forEach((c) => { if (c.material) c.material.opacity = 0.55 * w; });
+    g.userData.f.forEach((f) => { f.children[0].material.opacity = 0.55 * w; });
+  };
+
+  // ---- per-frame
+  const tmpT = V();
+  function update(dt, t, level) {
+    const now = performance.now() / 1000;
+    if (st.mode !== 'idle' && now > st.until && !(st.mode === 'type' && level === 2) && !(st.mode === 'think' && level === 1)) st.mode = 'idle';
+    let m = st.mode; if (m === 'idle') { m = level === 2 ? 'type' : level === 1 ? 'think' : 'idle'; }
+    if (st.auto && m === 'idle' && level === 0 && now > st.nextIdle) { play(Math.random() < 0.5 ? 'present' : 'wave', 3); st.nextIdle = now + 14 + Math.random() * 16; m = st.mode; }
+    const want = wanted(m); for (const s of ['L', 'R']) st.w[s] += (want[s] - st.w[s]) * Math.min(1, dt * 6);
+    st.kbOp += ((m === 'type' ? 1 : 0) - st.kbOp) * Math.min(1, dt * 7); kb.visible = st.kbOp > 0.02; plate.material.opacity = 0.16 * st.kbOp; frame.material.opacity = 0.75 * st.kbOp; keys.material.opacity = 0.95 * st.kbOp;
+    // typing: each hand presses a random key every ~0.1 s; the key under it lights up
+    const mt = m === 'type' ? 'type' : m;
+    if (mt !== st.prev) { st.prev = mt; st.modeAt = now; }   // glide only for the first moments of a new pose; after that follow it exactly (waves are fast)
+    const settled = mt === 'type' || now - st.modeAt > 0.35;
+    for (const s of ['L', 'R']) {
+      const tp = st.tap[s];
+      if (m === 'type' && t > tp.next) {
+        tp.next = t + 0.08 + Math.random() * 0.12; tp.finger = Math.floor(Math.random() * 4); tp.col = clamp(tp.col + Math.floor(Math.random() * 5) - 2, 0, 5); tp.row = 1 + Math.floor(Math.random() * 3); tp.env = 1;
+        const gc = s === 'L' ? COLS - 1 - Math.round(tp.col / 5 * 6) - 1 : Math.round(tp.col / 5 * 6) + 1 + 0, key = clamp(gc + (s === 'L' ? 0 : 6), 0, COLS - 1) + tp.row * COLS;
+        glow[clamp(key, 0, glow.length - 1)] = 1;
+      }
+      tp.env = Math.max(0, tp.env - dt * 7); tp.x += ((tp.col / 5 - 0.5) * 2 - tp.x) * Math.min(1, dt * 12);
+      tp.curl = [0.3, 0.3, 0.3, 0.3, 0.3].map((c, i) => c + (i === tp.finger + 1 ? 0.55 * tp.env : 0));
+    }
+    if (kb.visible) {
+      for (let i = 0; i < glow.length; i++) { glow[i] = Math.max(0, glow[i] - dt * 4.5); cc.copy(c0).lerp(c1, glow[i]); keys.setColorAt(i, cc); }
+      keys.instanceColor.needsUpdate = true; kb.children[0].position.y = -0.012 * La + 0.003 * Math.sin(t * 3);
+    }
+    if (mode === 'rig') {
+      pivot.updateMatrixWorld(true);
+      for (const s of used) {
+        const w = st.w[s]; if (w < 0.01) { st.sm[s] = null; continue; } const p0 = pose(mt, s, t); p0.fcurl = mt === 'type' ? st.tap[s].curl : p0.fcurl || null; const p = glide(s, p0, dt, settled); solveArm(arm[s], p.T, p, ease(clamp(w, 0, 1)));
+      }
+    } else {
+      for (const s of ['L', 'R']) { const w = st.w[s], p0 = pose(mt === 'idle' ? 'present' : mt, s, t); p0.fcurl = mt === 'type' ? st.tap[s].curl : p0.fcurl || null; const p = glide(s, p0, dt, settled); holoHand(holo[s], p.T || tmpT, p, w, p.curl); }
+    }
+  }
+  const stop = () => { st.mode = 'idle'; st.until = 0; };
+  return { mode, report: L[0], rig, play, stop, update, pose: st, poseFn: pose, GESTURES: [...BOTH, ...RIGHT, 'idle'], reach: La, keyboard: kb, arms: arm,
+    setAuto: (on) => { st.auto = !!on; }, setAmp: (a) => { st.amp = a; }, get gesture() { return st.mode; } };
+}

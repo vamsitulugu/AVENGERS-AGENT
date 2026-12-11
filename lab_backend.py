@@ -93,6 +93,7 @@ class Backend:
         self._seen = set()
         self.toggles = {k: False for k in TOGGLES}
         self.mic = ""
+        self.speaking = False   # a hero is talking right now (the lab characters move their mouths and hands)
         self.prompts, self._answers = {}, {}
         self.prefill = {"id": 0, "text": ""}
         self.ears, self.waiting_heard, self.awake_until = None, [], 0.0
@@ -189,6 +190,7 @@ class Backend:
             core.USE_COLOR = False  # the panel does its own colours
             core.EVENT_HOOK = self._hook
             core.CONFIRM_HOOK = self._confirm_from_worker
+            core.SPEAK_HOOK = self._speak_hook()  # always on, so the characters know when a hero is speaking (talk mode or not)
             m.voice_rules.ON_ASK = self._delete_ask
             m.voice_rules.ON_DONE = self._delete_done
             self.version, self.model = core.VERSION, core.MODEL
@@ -385,16 +387,31 @@ class Backend:
             import avengers_voice
             self.ears = self._m.voice_engine.Ears(self._on_utterance, on_state=lambda st: self._set_mic(self._EAR_TEXT.get(st, st)),
                                                   on_barge=avengers_voice.stop_speaking)
-            self._m.core.SPEAK_HOOK = (self.ears.mute, self.ears.unmute)
+            self._m.core.SPEAK_HOOK = self._speak_hook()
             self.ears.start()
         except Exception as e:
             self.ears = None
             self.toggles["talk"] = False
             self.note(f"ERROR: the microphone could not start - {type(e).__name__}: {e}\n  Talk mode switched off.", "bad")
 
+    def _speak_hook(self):
+        """(on_start, on_end) for avengers_core.SPEAK_HOOK: tracks `speaking` and still mutes the open mic while a hero talks."""
+        def on():
+            self.speaking = True
+            self._bump()
+            if self.ears:
+                self.ears.mute()
+
+        def off():
+            self.speaking = False
+            self._bump()
+            if self.ears:
+                self.ears.unmute()
+        return on, off
+
     def _stop_ears(self):
         ears, self.ears = self.ears, None
-        self._m.core.SPEAK_HOOK = None
+        self._m.core.SPEAK_HOOK = self._speak_hook()
         if ears:
             try:
                 ears.stop()
@@ -731,5 +748,5 @@ class Backend:
             return {"seq": self.seq, "epoch": self.epoch, "first": self.console[0]["id"] if self.console else self._next, "console": rows,
                     "tail": self._tail, "ready": self.ready, "init_error": self.init_error, "version": self.version, "model": self.model,
                     "busy": self.busy, "forced": self.forced, "plan": self.plan_text, "tasks": self.tasks, "memory": self.memory,
-                    "ollama": self.ollama, "approvals": self.approvals, "toggles": dict(self.toggles), "mic": self.mic,
+                    "ollama": self.ollama, "approvals": self.approvals, "toggles": dict(self.toggles), "mic": self.mic, "speaking": self.speaking,
                     "prompts": list(self.prompts.values()), "prefill": self.prefill}

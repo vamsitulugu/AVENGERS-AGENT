@@ -9,10 +9,11 @@ import { buildLighting } from './lighting.js';
 import { createCamera, VIEWS } from './camera.js?v=10';
 import { updateScreens } from './screens.js';
 import { createLive } from './live.js?v=15';
-import { createAvatars, HEIGHTS } from './avatars.js?v=11';
+import { createAvatars, HEIGHTS } from './avatars.js?v=12';
+import { createDirector } from './director.js';
 import { createQuality } from './quality.js?v=14';
-import { createPanel } from './panel.js?v=11';
-import { AGENT_META, IDS } from './livestate.js';
+import { createPanel } from './panel.js?v=12';
+import { AGENT_META, IDS, stationView } from './livestate.js';
 try {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight);
@@ -28,7 +29,8 @@ try {
   window.AvengersLab = { THREE, scene, lab, camera: view.cam, controls: view.ctl, goTo: view.go,
     anchors: { core: command.userData.anchors } };
   const live = createLive({ lab, command }); window.AvengersLab.live = live;
-  const avatars = createAvatars({ renderer, lab, command, live }); window.AvengersLab.avatars = avatars;  // Phase 2: the five characters  // live agent status (Phase 1b)
+  const director = createDirector({ ids: IDS }); window.AvengersLab.director = director;   // decides what each hero is doing from what the agents do and say
+  const avatars = createAvatars({ renderer, lab, command, live, director }); window.AvengersLab.avatars = avatars;  // Phase 2: the five characters  // live agent status (Phase 1b)
   // Task camera: when a task goes to a character the camera flies to them and stays on them (no return to the wide shot) until the next task is assigned.
   addCharacterViews(command, HEIGHTS);
   let lastId = null;
@@ -36,7 +38,29 @@ try {
     const id = on ? IDS.find((i) => AGENT_META[i].label === st.active) : null;
     if (id && id !== lastId) view.go('st_' + id, 1.4);
     lastId = id;
+    director.setActive(id, id ? stationView(st, id).level : 0);
   });
+  // what the agents say reaches the characters through events from the control panel (panel.js)
+  const heroOf = (label) => IDS.find((i) => AGENT_META[i].label === label);
+  addEventListener('avengers:row', (e) => {
+    const r = e.detail, id = heroOf(r.who);
+    if (r.kind === 'agent' && id) director.onReply(id, r.text, r.id);
+    else if (r.kind === 'you') director.onUser(r.text);
+    else if (r.kind === 'bad' || r.kind === 'ok' || r.kind === 'perm') director.onResult(r.kind);
+  });
+  addEventListener('avengers:speaking', (e) => director.setSpeaking(e.detail.on));
+  addEventListener('avengers:voice', (e) => director.setVoice(e.detail.on));
+  // try the acting without the AI running: Shift+D (or AvengersLab.demo()) makes each hero say a line in a different mood; AvengersLab.say('hulk', 'text'), AvengersLab.act('captain', 'salute')
+  const LINES = { ironman: 'Hello! I am Iron Man. Done, I opened Notepad and wrote fifty lines. Anything else?', captain: 'Warning: this will permanently delete the folder. Are you sure you want to continue?',
+    spiderman: 'Great news! Everything is organised and ready. Awesome work!', hulk: 'Sorry, I could not open that file. It failed. HULK SMASH!', blackwidow: 'Let me check that for you. Here is what I found: three new messages.' };
+  let demoAt = 0;
+  Object.assign(window.AvengersLab, {
+    say: (id, text, voice = false) => { director.setVoice(voice); director.onReply(id, text); },
+    act: (id, g, secs = 3) => { const a = avatars.by[id]; if (a && a.anim) a.anim.play(g, secs); return a && a.anim ? a.anim.GESTURES : 'no hand animation for ' + id; },
+    demo: () => { director.setVoice(false); IDS.forEach((id, i) => setTimeout(() => director.onReply(id, LINES[id]), i * 9000)); },
+    acting: () => Object.fromEntries(Object.entries(avatars.by).map(([id, a]) => [id, { hands: a.anim ? a.anim.report : 'off', face: a.perf ? a.perf.report : 'off' }])),
+  });
+  addEventListener('keydown', (e) => { if (e.key === 'D' && e.shiftKey && !e.ctrlKey && performance.now() - demoAt > 1000) { demoAt = performance.now(); window.AvengersLab.demo(); } });
   const boards = createBoards({ lab, live }), interact = createInteract({ canvas: renderer.domElement, view, command });
   const quality = createQuality(renderer, scene, live.setQualityText); window.AvengersLab.quality = quality;
   document.querySelectorAll('#bar button').forEach((b) => b.onclick = () => view.go(b.dataset.v === 'reset' ? 'wide' : b.dataset.v));

@@ -3,6 +3,9 @@ import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { DRACOLoader } from '../vendor/DRACOLoader.js';
 import { MeshoptDecoder } from '../vendor/meshopt_decoder.module.js';
 import { IDS, AGENT_META, IDLE_COLOR, stationView } from './livestate.js';
+import { createAnimator } from './anim.js';
+import { createPerformer } from './performer.js';
+import { PERSONA } from './emotion.js';
 // The five character avatars (.glb files in 5_characters-Avatars/, served read-only at /avatars/ by avengers_lab.py).
 // Each model is auto-scaled to a heroic height and stands at its slot in the team lineup on the central platform, facing the viewer.
 // They never walk anywhere: when their agent is chosen / working their floor ring and a light beam switch on in the agent colour.
@@ -68,7 +71,7 @@ class SpecGlossPlugin {
 
 const turn = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
-export function createAvatars({ renderer, lab, command, live }) {
+export function createAvatars({ renderer, lab, command, live, director }) {
   const anchors = command.userData.anchors, by = {}, stats = {}, yawOv = param('yaw'), hOv = param('h');
   const note = document.createElement('div');
   note.style.cssText = 'position:fixed;right:14px;bottom:14px;font:11px Consolas,monospace;letter-spacing:.08em;color:#5d7486;transition:opacity 1s;pointer-events:none;text-align:right;max-width:46vw';
@@ -99,7 +102,15 @@ export function createAvatars({ renderer, lab, command, live }) {
       if (clip) { mixer = new THREE.AnimationMixer(root); mixer.clipAction(clip).play(); }
       console.info(`[avatar ${id}] animations: ${clips.map((a) => a.name).join(', ')}${clip ? ' (playing ' + clip.name + ')' : ' (none played)'}`);
     }
-    by[id] = { id, holder, pivot, root, ring, beam, mixer, lean: 0, k: 0, baseScaleY: root.scale.y, stats: st };
+    // Acting: hands / keyboard / gestures (anim.js) and head / face / body language (performer.js), both driven by the director.
+    // Either one failing on an unusual model switches only itself off; the character still stands there as before.
+    holder.updateWorldMatrix(true, true);
+    let anim = null, perf = null;
+    try { anim = createAnimator({ pivot, root, holder, H, say, label: AGENT_META[id].name }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
+    catch (e) { console.warn(`[avatar ${id}] hand animation off:`, e); }
+    try { perf = createPerformer({ id, root, pivot, holder, H, color: col.getHex(), getCamera: () => window.AvengersLab && window.AvengersLab.camera }); }
+    catch (e) { console.warn(`[avatar ${id}] face / head animation off:`, e); }
+    by[id] = { id, holder, pivot, root, ring, beam, mixer, anim, perf, gk: 0, lean: 0, k: 0, baseScaleY: root.scale.y, stats: st };
     stats[id] = st; console.info(`[avatar ${id}] ${st.tris.toLocaleString()} triangles`);
   }
 
@@ -128,6 +139,12 @@ export function createAvatars({ renderer, lab, command, live }) {
         a.lean += ((v.level ? 0.07 : 0.03) - a.lean) * Math.min(1, dt * 4);
         a.pivot.rotation.x = a.lean + 0.01 * Math.sin(t * 1.3 + s); a.holder.rotation.y = 0.04 * Math.sin(t * 0.45 + s * 1.7);  // faint idle sway
         if (a.mixer) a.mixer.update(dt); else a.root.scale.y = a.baseScaleY * (1 + 0.005 * Math.sin(t * 1.6 + s));  // gentle breathing when the model has no idle clip
+        const f = director ? director.sample(id) : null;   // what this hero should be doing now (talking, smiling, gesturing...)
+        if (a.perf) { try { a.perf.update(dt, t, f); } catch (e) { console.error(`[avatar ${id}] head / face animation stopped:`, e); a.perf = null; } }
+        if (a.anim) {
+          try { if (f && f.gestureKey !== a.gk) { a.gk = f.gestureKey; if (f.gesture) a.anim.play(f.gesture, f.gestureSecs); } a.anim.update(dt, t, v.level); }
+          catch (e) { console.error(`[avatar ${id}] hand animation stopped:`, e); a.anim = null; }
+        }
         a.ring.material.color.setHex(v.level ? v.color : IDLE_COLOR); a.ring.material.opacity = v.level ? 0.55 + 0.4 * Math.sin(t * (v.level === 2 ? 8 : 4)) : 0.6;
         a.beam.material.opacity = a.k * (0.1 + 0.05 * Math.sin(t * 5)); a.beam.visible = a.k > 0.01;
       }

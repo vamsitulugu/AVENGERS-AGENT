@@ -42,7 +42,7 @@ export function createPanel(focus, IDS, META) {
   const stop = btn('⚠ Emergency stop', () => post('stop'), 'danger');
   const switchRow = el('div', { className: 'row' }, ...Object.entries({ talk: '🎙 Talk mode', voice: '🔊 Spoken replies', telugu: '🌐 Telugu', autorun: '▶ Auto-run voice' })
     .map(([k, label]) => (switches[k] = btn(label, () => post('toggle', { name: k, on: !switches[k].classList.contains('on') })))));
-  let tab = 'Home', snap = {}, since = 0, epoch = 0, prefill = 0, askKey = '';
+  let tab = 'Home', snap = {}, since = 0, epoch = 0, prefill = 0, askKey = '', primed = false, wasSpeaking = false, wasVoice = null;
   const rows = new Map(), side = el('div');
   const show = async (name) => {
     tab = name; for (const n in tabs) tabs[n].classList.toggle('on', n === name);
@@ -97,6 +97,8 @@ export function createPanel(focus, IDS, META) {
     const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     for (const [id, node] of rows) if (id < s.first) { node.remove(); rows.delete(id); }
     for (const r of s.console) {
+      // the 3D characters act out new lines (not the history that is loaded when the page opens)
+      if (primed && Date.now() / 1000 - r.t < 40) dispatchEvent(new CustomEvent('avengers:row', { detail: { id: r.id, kind: r.kind, who: r.who, text: r.text } }));
       let node = rows.get(r.id);
       if (!node) { node = el('div', { className: 'm ' + r.kind }); rows.set(r.id, node); if (tab === 'Home') log.append(node); }
       const id = IDS.find((i) => META[i].label === r.who);
@@ -113,6 +115,9 @@ export function createPanel(focus, IDS, META) {
     online.textContent = up ? 'System Online' : s.ready || s.init_error ? 'System Offline' : 'Starting';
     online.className = up ? 'up' : 'down';
     status.textContent = s.init_error || (!s.ready ? 'Starting the agents…' : !up ? s.ollama.text : s.mic || (s.busy ? 'Working…' : 'Ready for your command…'));
+    primed = true;
+    if (!!s.speaking !== wasSpeaking) { wasSpeaking = !!s.speaking; dispatchEvent(new CustomEvent('avengers:speaking', { detail: { on: wasSpeaking } })); }
+    if (s.toggles && s.toggles.voice !== wasVoice) { wasVoice = s.toggles.voice; dispatchEvent(new CustomEvent('avengers:voice', { detail: { on: !!wasVoice } })); }
     wave.classList.toggle('live', /listening|hearing|speaking/i.test(s.mic || ''));
     bell.dataset.n = s.prompts.length + (s.approvals?.pending.length || 0) || '';
     plan.textContent = s.plan;

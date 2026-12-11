@@ -39,3 +39,14 @@ Laptop budget: textures are capped at 1024 px, only models under 150k triangles 
 Tuning without code: `http://127.0.0.1:8765/?yaw=ironman:180,hulk:90` turns a model that faces the wrong way, `?h=hulk:2.8` sets a height in metres (ids: ironman, captain, spiderman, hulk, blackwidow). Defaults live in `CONFIG` in `lab/js/avatars.js`.
 The models are third-party Marvel assets: keep them out of the public repo (`5_characters-Avatars/` is in `.gitignore`).
 `window.AvengersLab.avatars.by.<id>` exposes `holder`, `root` and `mixer` for the later animation and speech phases.
+
+## Acting: the heroes react to what the agents say
+
+Every character now acts out the answer its own agent gives (files: `js/director.js`, `js/emotion.js`, `js/performer.js`, `js/anim.js`).
+
+* **What happens:** you ask -> everyone turns to you; the chosen hero nods (Captain America salutes), scrubs a hologram while thinking and types on a holographic keyboard while a tool runs. When the answer arrives the hero talks (mouth / jaw, voice ring, head moves), smiles or frowns, and gestures to match each sentence: wave for a greeting, thumbs-up or a flourish for "done", shrug / head shake for an error, a pointing finger for a warning, open palms for a question. Each hero has their own style (Hulk smashes and fists, Black Widow keeps her arms folded, Spider-Man bounces, Captain America stands tall and salutes).
+* **Voice sync:** the backend reports when a voice is playing (`speaking` in `/api/panel`), so the mouth follows the real voice. With spoken replies off the hero acts the text at reading speed.
+* **Faces:** morph targets named like smile / jawOpen / eyeBlink / browUp are used when a model has them, and a jaw bone if it has one. Masked or helmeted heroes get a thin pulsing ring around the head while they speak. `AvengersLab.acting()` in the browser console says what each model has.
+* **Try it without the AI:** press **Shift+D** in the lab (each hero says a line in a different mood), or in the console: `AvengersLab.say('hulk', 'Sorry, that failed!')`, `AvengersLab.act('captain', 'salute')`. Gestures: type, think, wave, present, explain, point, shrug, salute, celebrate, smash, fist, thumbs, head, cross, clap.
+* **Tuning:** gesture poses are in `anim.js` (`pose()`), moods and per-hero style in `emotion.js` (`LOOK`, `PERSONA`), head motion in `performer.js`.
+* **Tests (need Node, optional):** `node tests/lab_js/anim_rig.test.mjs`, `acting.test.mjs`, `performer.test.mjs`, `e2e.test.mjs`.
