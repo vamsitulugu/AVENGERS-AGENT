@@ -6,6 +6,7 @@ import { IDS, AGENT_META, IDLE_COLOR, stationView } from './livestate.js';
 import { createAnimator } from './anim.js';
 import { createPerformer } from './performer.js';
 import { PERSONA } from './emotion.js';
+import { BACK } from './layout.js';
 // The five character avatars (.glb files in 5_characters-Avatars/, served read-only at /avatars/ by avengers_lab.py).
 // Each model is auto-scaled to a heroic height and stands at its slot in the team lineup on the central platform, facing the viewer.
 // They never walk anywhere: when their agent is chosen / working their floor ring and a light beam switch on in the agent colour.
@@ -89,7 +90,7 @@ export function createAvatars({ renderer, lab, command, live, director }) {
     const st = {}; prepare(root, env, st);
     normalise(holder, root, parseFloat(hOv[id]) || cfg.height);
     pivot.add(root); pivot.rotation.y = THREE.MathUtils.degToRad(parseFloat(yawOv[id]) || cfg.yaw); holder.add(pivot);
-    const anchor = anchors[id], H = parseFloat(hOv[id]) || cfg.height, col = new THREE.Color(AGENT_META[id].color), crew = new THREE.Group(); anchor.add(crew);   // crew = the hero + ring + beam + stand: it can slide back and forth without moving the desk screen that belongs to the anchor
+    const anchor = anchors[id], H = parseFloat(hOv[id]) || cfg.height, col = new THREE.Color(AGENT_META[id].color), crew = new THREE.Group(); crew.position.z = -(BACK[id] || 0); anchor.add(crew);   // crew = the hero + ring + beam + stand: it can slide back and forth without moving the desk screen that belongs to the anchor
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 0.95, 64), new THREE.MeshBasicMaterial({ color: IDLE_COLOR, transparent: true, opacity: 0.7, toneMapped: false, depthWrite: false }));
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; crew.add(ring);
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.95, H * 1.5, 40, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
@@ -107,27 +108,8 @@ export function createAvatars({ renderer, lab, command, live, director }) {
     // Either one failing on an unusual model switches only itself off; the character still stands there as before.
     holder.updateWorldMatrix(true, true);
     let anim = null, perf = null;
-    try { anim = createAnimator({ pivot, root, holder, H, say, label: AGENT_META[id].name, tune: { ...(cfg.anim || {}), ...(TUNING[id] || {}) } }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
+    try { anim = createAnimator({ pivot, root, holder, H, say, label: AGENT_META[id].name, back: BACK[id] || 0, tune: { ...(cfg.anim || {}), ...(TUNING[id] || {}) } }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
     catch (e) { console.warn(`[avatar ${id}] hand animation off:`, e); }
-    // small stand for the hologram touch screen: a column from the platform floor up to the underside of the panel (the panel is made in anim.js)
-    if (anim && anim.screen) {
-      pivot.updateMatrix();
-      // Stand-off: every touch screen stands at the same place (screenR), so each hero is moved back or forward by exactly the distance his own arms need.
-      // A hero with long arms (Hulk) ends up further back than a smaller one. Override per hero with {"hulk": {"screenR": 6.9}} in lab/avatar_tuning.json.
-      const sr = parseFloat((TUNING[id] || {}).screenR) || command.userData.screenR, kz = anim.screen.center.clone().applyMatrix4(pivot.matrix).z;
-      crew.position.z = sr - command.userData.teamRadius - kz;
-      const k = anim.screen.bottom.clone().applyMatrix4(pivot.matrix), top = k.y - 0.02;   // the column ends under the bottom edge of the upright screen
-      if (top > 0.3) {
-        const metal = new THREE.MeshStandardMaterial({ color: 0x0a1016, metalness: 0.6, roughness: 0.4 }), glow = new THREE.MeshBasicMaterial({ color: 0x4fdcff, toneMapped: false }), st = new THREE.Group();
-        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.07, 32), metal); base.position.y = 0.035;
-        const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.014, 6, 48), glow); ringB.rotation.x = Math.PI / 2; ringB.position.y = 0.075;
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, top, 16), metal); col.position.y = top / 2;
-        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.012, top * 0.8, 0.012), glow); strip.position.set(0, top / 2, 0.062);
-        const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.09, 0.1, 24), metal); collar.position.y = top - 0.05;
-        const ringT = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.012, 6, 40), glow); ringT.rotation.x = Math.PI / 2; ringT.position.y = top;
-        st.add(base, ringB, col, strip, collar, ringT); st.position.set(k.x, 0, k.z); st.traverse((o) => { if (o.isMesh) o.castShadow = true; }); crew.add(st);
-      }
-    }
     try { perf = createPerformer({ id, root, pivot, holder, H, color: col.getHex(), getCamera: () => window.AvengersLab && window.AvengersLab.camera }); }
     catch (e) { console.warn(`[avatar ${id}] face / head animation off:`, e); }
     by[id] = { id, holder, pivot, root, ring, beam, mixer, anim, perf, gk: 0, lean: 0, k: 0, baseScaleY: root.scale.y, stats: st };
