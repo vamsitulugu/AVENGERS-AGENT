@@ -323,7 +323,7 @@ HEROES = {
 DISPLAY = {"reminder_list", "doc_summary", "read_document"}
 SELF_EXPLAINING = {"flashcard_delete", "reminder_add", "reminder_remove", "doc_flashcards", "doc_summary", "reminder_list"}
 ROUTE_RULES = [
-    ("CAPTAIN", r"\b(summari[sz]e|flash ?cards?|quiz|notes)\b.*(\.pdf|\.docx|\.txt|\.md|\b(file|pdf|document|chapter|lecture)\b)"),
+    ("CAPTAIN", r"^(?!\s*(?:create|write|edit|delete|rename|move)\b)(?=.*\b(?:summari[sz]e|flash ?cards?|quiz|notes)\b).*(\.pdf|\.docx|\.txt|\.md|\b(file|pdf|document|chapter|lecture)\b)"),
     ("CAPTAIN", r"\b(remind me|reminders?|every (day|morning|evening|night))\b.*\b(at|every)\b|\bset (a )?reminder\b"),
     ("CAPTAIN", r"\b(i )?(got it|was) (right|wrong|correct)\b|\bmy answer was (right|wrong|correct)\b"),
 ]

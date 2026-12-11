@@ -1100,6 +1100,14 @@ if os.environ.get("AVENGERS_TEAM", "1") != "0":
         _life_tools.install(sys.modules[__name__])
     except Exception as _team_err:  # never stops the agents from starting
         print(f"  [team tools not loaded: {_team_err}]")
+
+# Face login + camera vision (ADDED; nothing replaced). AVENGERS_VISION=0 turns it off. The camera only opens when you ask.
+if os.environ.get("AVENGERS_VISION", "1") != "0":
+    try:
+        import team.vision as _vision
+        _vision.install(sys.modules[__name__])
+    except Exception as _vis_err:  # never stops the agents from starting
+        print(f"  [vision not loaded: {_vis_err}]")
 SMALL_TALK = re.compile(r"^\W*(?:(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please)\W+)*(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please|"
                         r"hi|hello|hey|good|great|nice|cool|fine|i want .{0,25}|i need .{0,25}|can you help.*|help( me)?|"
                         r"how are you.*|what can you do.*|who are you.*|what next|wait)\W*$", re.I)
@@ -1353,6 +1361,13 @@ def _clause(text, default_target=None):
 def fast_command(text):
     """Strict, instant command understanding for the common voice/typed commands. None = ask the model."""
     text = POLITE.sub("", text.strip())
+    try:   # camera phrases ("scan my face", "what do you see") are understood by strict rules, never by the model
+        from team.vision import vision_fast
+        vf = vision_fast(text)
+        if vf:
+            return vf
+    except Exception as _e:
+        print(f"  [vision rules skipped: {_e}]")
     try:   # study / reminder / quiz phrases are understood by strict rules, never by the model
         from team.fast_study import study_fast
         sf = study_fast(text)
@@ -2314,6 +2329,14 @@ def selftest():
         bad = {k: fast_command(k) for k, v in want.items() if fast_command(k) != v}
         return bad or True
     check("fast commands (no model needed)", fast_cases, ok=lambda r: r is True)
+    def vision_check():
+        import cv2  # noqa: F401
+        if "face_scan" not in TOOLS:
+            return "ERROR: vision tools not loaded"
+        if fast_command("scan my face") != [("IRON_MAN", "face_scan", {"via_rule": "1"})]:
+            return "ERROR: face rule"
+        return True
+    check("face login ready (OpenCV + rules; camera not opened)", vision_check, ok=lambda r: r is True)
     def memory_cycle():
         global MEMORY_PATH_OVERRIDE
         import tempfile
@@ -2396,6 +2419,8 @@ HELP = """Commands:
   /talk            push-to-talk (most reliable): Enter, speak, check the text, Enter to run
   /listen          hands-free voice mode: say "Avengers, <command>" (offline, Faster-Whisper)
   /mictest         record 5 seconds and show what the microphone heard
+  /face            scan your face with the camera (say "enroll my face" once first); also: python avengers_core.py --face
+  /look            camera snapshot described by the local vision model (say "what do you see")
   /selftest        check every part of the system
   /reset           clear conversation memory
   exit             quit"""
@@ -2430,6 +2455,11 @@ def main():
     print("  Specialists: " + ", ".join(s["title"] for k, s in SPECIALISTS.items() if k != "CHAT") + "  (chat mode for talk)")
     startup_check()
     chat_log, forced = [], None
+    if "--face" in sys.argv and hasattr(sys.modules[__name__], "face_login"):
+        try:
+            face_login()
+        except Exception as e:
+            print(f"ERROR: {type(e).__name__}: {e}")
     if "--listen" in sys.argv:
         try:
             listen_loop(chat_log, forced)
@@ -2520,6 +2550,15 @@ def main():
                 mictest()
             except Exception as e:
                 print(f"ERROR: {type(e).__name__}: {e}")
+            continue
+        if low == "/face":
+            try:
+                face_login()
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+            continue
+        if low == "/look":
+            run_request("what do you see", chat_log, forced)
             continue
         if low == "/selftest":
             selftest()
