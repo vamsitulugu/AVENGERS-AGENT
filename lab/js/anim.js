@@ -116,8 +116,8 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
   const hw = Math.max(0.12 * La, Math.abs(ref.L.clone().sub(ref.R).dot(Lf)) / 2);   // half the shoulder width
 
   // ---- holographic keyboard (floats under the wrists, keys light up when pressed)
-  const kb = new THREE.Group(); kb.visible = false; pivot.add(kb);
-  const K = mid.clone().add(at(0, -0.62 * La, 0.66 * La)), Wk = 1.15 * La, Dk = 0.40 * La, COLS = 14, ROWS = 5;
+  const kb = new THREE.Group(); kb.visible = false;   // never added to the scene: the hands use the lab's real keyboard (command.js)
+  const K = at(0, 0.6 * H, 0.25 * H), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
   kb.position.copy(K); kb.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(Lf, U, F));
   const glowMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(Wk * 1.08, Dk * 1.25), glowMat(0x2fd6ff, 0.16)); plate.rotation.x = -Math.PI / 2; plate.position.y = -0.012 * La; kb.add(plate);
@@ -151,8 +151,8 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     const sd = s === 'L' ? 1 : -1, S = ref[s], out = at(sd * 1, 0, 0), res = { T: null, dir: F.clone(), palm: V().copy(U).multiplyScalar(-1), pole: at(sd * 0.5, -1, -0.5).normalize(), curl: 0.15 };
     if (name === 'type') {
       const tp = st.tap[s], half = sd * 0.26 * Wk;                                     // each hand works its own half of the keyboard
-      const xs = half + tp.x * 0.12 * Wk, hover = 0.09 * La - tp.env * 0.05 * La;
-      res.abs = true; res.T = K.clone().add(at(xs, hover, -0.26 * La + (tp.row - 2) * 0.03 * La)); res.dir = at(0, -0.22, 1).normalize(); res.palm = at(-sd * 0.12, -1, 0).normalize(); res.curl = 0.32;
+      const xs = half + tp.x * 0.12 * Wk, hover = 0.1 * La - tp.env * 0.04 * La;
+      res.abs = true; res.T = K.clone().add(at(xs, hover, -0.15 * La + (tp.row - 2) * 0.03 * La)); res.dir = at(0, -0.22, 1).normalize(); res.palm = at(-sd * 0.12, -1, 0).normalize(); res.curl = 0.32;
     } else if (name === 'wave') {
       const sway = Math.sin(t * 13) * 0.13; res.T = S.clone().add(at(sd * (0.5 + sway) * La, 0.62 * La, 0.28 * La)); res.dir = at(sd * sway * 2, 1, 0.1).normalize(); res.palm = F.clone(); res.pole = at(sd * 0.6, -0.8, -0.2).normalize(); res.curl = 0.05;
     } else if (name === 'think') {
@@ -226,7 +226,15 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
       const n1 = d.palm.clone().applyQuaternion(sw), proj = (v) => v.clone().addScaledVector(p.dir, -v.dot(p.dir)).normalize();
       const a1 = proj(n1), a2 = proj(p.palm); if (a1.lengthSq() > 0.5 && a2.lengthSq() > 0.5) { const ang = Math.atan2(V().crossVectors(a1, a2).dot(p.dir), a1.dot(a2)); sw.premultiply(tmpQ.setFromAxisAngle(p.dir, ang)); }
     }
-    const fH = sw.clone().multiply(d.qH); setWorld(d.a.hand, fH);
+    // a real wrist barely twists: the forearm takes most of the roll, and the wrist bend is limited
+    const N = fF.clone().multiply(d.qF.clone().invert()).multiply(d.qH);   // hand as the forearm carries it
+    const D = sw.clone().multiply(d.qH).multiply(N.clone().invert()); if (D.w < 0) D.set(-D.x, -D.y, -D.z, -D.w);
+    const roll = clamp(2 * Math.atan2(D.x * dirF.x + D.y * dirF.y + D.z * dirF.z, D.w), -2.0, 2.0);
+    const full = new THREE.Quaternion().setFromAxisAngle(dirF, 2 * Math.atan2(D.x * dirF.x + D.y * dirF.y + D.z * dirF.z, D.w));
+    const bend = D.clone().multiply(full.invert()), ang = new THREE.Quaternion().angleTo(bend);
+    if (ang > 0.8) bend.copy(new THREE.Quaternion().slerp(bend, 0.8 / ang));
+    setWorld(d.a.fore, new THREE.Quaternion().setFromAxisAngle(dirF, 0.65 * roll).multiply(fF));
+    const fH = bend.multiply(new THREE.Quaternion().setFromAxisAngle(dirF, roll)).multiply(N); setWorld(d.a.hand, fH);
     // fingers curl towards the palm, carried with the hand
     const handSwing = fH.clone().multiply(d.qH.clone().invert());
     if (fingers && d.palm) for (const f of d.fing) {

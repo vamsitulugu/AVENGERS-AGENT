@@ -1,7 +1,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { IDS } from './livestate.js';
 import { CW, CH, drawStation } from './holoui.js?v=1';
-import { TEAM } from './command.js?v=13';
+import { TEAM } from './command.js?v=14';
 // Transparent glass screens (fixed on the desk: they do not rotate with the camera) showing LIVE agent data (same /api/state snapshot as the status plates): one on the desk in front of each character.
 // What is drawn lives in holoui.js (the desktop command center, one character per screen).
 // Drawn on transparent canvases (no opaque background), refreshed only on state change (plus ~4 fps while a task runs).
