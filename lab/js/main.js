@@ -11,7 +11,7 @@ import { updateScreens } from './screens.js';
 import { createLive } from './live.js?v=15';
 import { createAvatars, HEIGHTS } from './avatars.js?v=11';
 import { createQuality } from './quality.js?v=14';
-import { createPanel } from './panel.js?v=1';
+import { createPanel } from './panel.js?v=11';
 import { AGENT_META, IDS } from './livestate.js';
 try {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });

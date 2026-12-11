@@ -132,6 +132,9 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{PORT}/"
     print(f"AVENGERS LAB at {url}  (Ctrl+C to stop)")
+    report = srv.handle_error
+    # A browser dropping a download is normal; do not print its traceback into the chat.
+    srv.handle_error = lambda req, addr: None if isinstance(sys.exc_info()[1], ConnectionError) else report(req, addr)
     BACKEND.start()
     open_window(url)
     try:
