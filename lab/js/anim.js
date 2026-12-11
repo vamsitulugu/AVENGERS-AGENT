@@ -58,7 +58,7 @@ export function findRig(root) {
 }
 
 // ------------------------------------------------------------------ the animator
-export function createAnimator({ pivot, root, holder, H, say = () => {}, label = 'IRON MAN', fingers = 1, back = 0 }) {
+export function createAnimator({ pivot, root, holder, H, say = () => {}, label = 'IRON MAN', fingers = 1 }) {
   pivot.updateMatrixWorld(true);
   const rig = findRig(root), L = [], used = Object.keys(rig.arms);
   const mode = used.length ? 'rig' : 'holo';
@@ -118,11 +118,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
 
   // ---- holographic keyboard (floats under the wrists, keys light up when pressed)
   const kb = new THREE.Group(); kb.visible = false;   // never added to the scene: the hands use the lab's real keyboard (command.js)
-  // The touch screen stands exactly one comfortable arm's reach from the shoulders, worked out from THIS model's own arm length and shoulder height,
-  // so every hero (small or Hulk-sized) touches it with the elbows only slightly bent: never folded up, never pushing through the glass.
-  const REACH = 0.9, HANDL = 0.24, reachD = REACH * La, dyc = 0.6 * H - mid.dot(U), dxc = 0.1 * H;
-  const Df = mid.dot(F) + Math.sqrt(Math.max(0.04 * La * La, reachD * reachD - dyc * dyc - dxc * dxc)) + HANDL * La;
-  const K = at(0, 0.6 * H, Df), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
+  const K = at(0, 0.6 * H, 0.25 * H + GAP), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
   kb.position.copy(K); kb.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(Lf, U, F));
   const glowMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(Wk * 1.08, Dk * 1.25), glowMat(0x2fd6ff, 0.16)); plate.rotation.x = -Math.PI / 2; plate.position.y = -0.012 * La; kb.add(plate);
@@ -133,41 +129,6 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) { m4.makeTranslation((c / (COLS - 1) - 0.5) * Wk * 0.96, 0, (r / (ROWS - 1) - 0.5) * Dk * 0.9); keys.setMatrixAt(r * COLS + c, m4); keys.setColorAt(r * COLS + c, c0); }
   kb.add(keys);
   const keyPos = (col, row) => at((0.5 - col / (COLS - 1)) * Wk * 0.96, 0, (row / (ROWS - 1) - 0.5) * Dk * 0.9).add(K);   // l axis points to the character's left, keys run the other way round (see below)
-
-  // ---- big holographic touch screen (replaces the keyboard): stands upright where the keyboard used to be; the hands tap it from behind
-  const Ws = 0.52 * H, Hs = 0.34 * H, screen = new THREE.Group(); screen.name = 'touchScreen';
-  screen.position.copy(K).add(at(0, 0.02 * H, 0)); screen.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(Lf, U, F));
-  const cv = document.createElement('canvas'); cv.width = 1024; cv.height = Math.round(1024 * Hs / Ws);
-  {
-    const g = cv.getContext('2d'), W = cv.width, Hh = cv.height;
-    g.fillStyle = 'rgba(6,46,70,0.40)'; g.fillRect(0, 0, W, Hh);
-    g.strokeStyle = 'rgba(80,220,255,0.15)'; g.lineWidth = 1;
-    for (let i = 0; i <= 16; i++) { g.beginPath(); g.moveTo(i * W / 16, 0); g.lineTo(i * W / 16, Hh); g.stroke(); }
-    for (let i = 0; i <= 10; i++) { g.beginPath(); g.moveTo(0, i * Hh / 10); g.lineTo(W, i * Hh / 10); g.stroke(); }
-    g.fillStyle = 'rgba(60,210,255,0.30)'; g.fillRect(0, 0, W, Hh * 0.1);
-    g.fillStyle = '#c9f6ff'; g.textBaseline = 'middle'; g.font = `600 ${Math.round(Hh * 0.055)}px Consolas, monospace`;
-    g.fillText('AVENGERS // TASK CONSOLE', W * 0.03, Hh * 0.05); g.textAlign = 'right'; g.fillText('TOUCH TO EXECUTE', W * 0.97, Hh * 0.05); g.textAlign = 'center';
-    g.strokeStyle = 'rgba(110,235,255,0.85)'; g.lineWidth = 3;   // HUD rings on the left
-    for (const [r, a0, a1] of [[0.30, 0.2, 2.6], [0.30, 3.3, 5.9], [0.22, 1.0, 4.4], [0.14, 0, 6.28]]) { g.beginPath(); g.arc(W * 0.23, Hh * 0.56, Hh * r, a0, a1); g.stroke(); }
-    g.fillStyle = 'rgba(150,245,255,0.9)'; g.beginPath(); g.arc(W * 0.23, Hh * 0.56, Hh * 0.05, 0, 6.28); g.fill();
-    const tiles = ['OPEN APP', 'FIND FILE', 'TYPE TEXT', 'SEARCH', 'RUN TASK', 'SCAN'];
-    tiles.forEach((tx, i) => {   // task buttons on the right
-      const cx = W * (0.55 + (i % 3) * 0.145), cy = Hh * (0.31 + Math.floor(i / 3) * 0.26), bw = W * 0.125, bh = Hh * 0.2;
-      g.fillStyle = 'rgba(40,190,240,0.16)'; g.fillRect(cx - bw / 2, cy - bh / 2, bw, bh); g.strokeStyle = 'rgba(110,235,255,0.8)'; g.lineWidth = 2; g.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh);
-      g.fillStyle = '#c9f6ff'; g.font = `600 ${Math.round(Hh * 0.04)}px Consolas, monospace`; g.fillText(tx, cx, cy);
-    });
-    g.fillStyle = 'rgba(80,220,255,0.55)';   // status bars along the bottom
-    for (let i = 0; i < 22; i++) { const bh = Hh * (0.04 + 0.1 * Math.abs(Math.sin(i * 1.7))); g.fillRect(W * (0.5 + i * 0.021), Hh * 0.96 - bh, W * 0.012, bh); }
-  }
-  const tex = new THREE.CanvasTexture(cv); if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
-  const scrMat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
-  screen.add(new THREE.Mesh(new THREE.PlaneGeometry(Ws, Hs), scrMat));
-  const scrFrame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(Ws, Hs)), new THREE.LineBasicMaterial({ color: 0x7fe9ff, transparent: true, opacity: 0.9, toneMapped: false })); screen.add(scrFrame);
-  const sweep = new THREE.Mesh(new THREE.PlaneGeometry(Ws, 0.012 * Hs), glowMat(0x7fe9ff, 0.35)); sweep.position.z = 0.002; screen.add(sweep);
-  const spin = new THREE.Mesh(new THREE.RingGeometry(0.27 * Hs, 0.285 * Hs, 48, 1, 0, 4.2), glowMat(0xdfffff, 0.6)); spin.position.set((0.23 - 0.5) * Ws, (0.5 - 0.56) * Hs, 0.003); screen.add(spin);
-  const ripples = { L: new THREE.Mesh(new THREE.RingGeometry(0.5, 0.62, 32), glowMat(0xdfffff, 0)), R: new THREE.Mesh(new THREE.RingGeometry(0.5, 0.62, 32), glowMat(0xdfffff, 0)) };   // a ring flashes where a finger touches
-  for (const s of ['L', 'R']) { ripples[s].userData.a = 0; ripples[s].visible = false; ripples[s].position.z = -0.004; screen.add(ripples[s]); }
-  pivot.add(screen);
 
   // ---- fallback: glowing hands made of boxes
   const holo = {};
@@ -189,10 +150,10 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
   // ---- poses: wrist target, where the hand points, which way the palm faces, elbow hint
   const pose = (name, s, t) => {
     const sd = s === 'L' ? 1 : -1, S = ref[s], out = at(sd * 1, 0, 0), res = { T: null, dir: F.clone(), palm: V().copy(U).multiplyScalar(-1), pole: at(sd * 0.5, -1, -0.5).normalize(), curl: 0.15 };
-    if (name === 'type') {   // each hand taps its own half of the upright touch screen, fingertips just touching it from the hero's side
-      const tp = st.tap[s], sx = sd * 0.2 * Ws + tp.x * 0.14 * Ws, sy = (tp.row - 2) * 0.1 * H;
-      res.abs = true; res.dir = at(0, 0.08, 1).normalize(); res.palm = at(-sd * 0.2, -1, 0).normalize(); res.curl = 0.32;
-      res.T = K.clone().add(at(sx, sy, -0.03 * La * (1 - tp.env) - 0.004 * La)).addScaledVector(res.dir, -0.24 * La);   // wrist = fingertip minus the length of the hand
+    if (name === 'type') {
+      const tp = st.tap[s], half = sd * 0.26 * Wk;                                     // each hand works its own half of the keyboard
+      const xs = half + tp.x * 0.12 * Wk, hover = 0.1 * La - tp.env * 0.04 * La;
+      res.abs = true; res.T = K.clone().add(at(xs, hover, -0.15 * La + (tp.row - 2) * 0.03 * La)); res.dir = at(0, -0.22, 1).normalize(); res.palm = at(-sd * 0.12, -1, 0).normalize(); res.curl = 0.32;
     } else if (name === 'wave') {
       const sway = Math.sin(t * 13) * 0.13; res.T = S.clone().add(at(sd * (0.5 + sway) * La, 0.62 * La, 0.28 * La)); res.dir = at(sd * sway * 2, 1, 0.1).normalize(); res.palm = F.clone(); res.pole = at(sd * 0.6, -0.8, -0.2).normalize(); res.curl = 0.05;
     } else if (name === 'think') {
@@ -320,13 +281,10 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
         tp.next = t + 0.08 + Math.random() * 0.12; tp.finger = Math.floor(Math.random() * 4); tp.col = clamp(tp.col + Math.floor(Math.random() * 5) - 2, 0, 5); tp.row = 1 + Math.floor(Math.random() * 3); tp.env = 1;
         const gc = s === 'L' ? COLS - 1 - Math.round(tp.col / 5 * 6) - 1 : Math.round(tp.col / 5 * 6) + 1 + 0, key = clamp(gc + (s === 'L' ? 0 : 6), 0, COLS - 1) + tp.row * COLS;
         glow[clamp(key, 0, glow.length - 1)] = 1;
-        const rp = ripples[s]; rp.userData.a = 1; rp.position.set((s === 'L' ? 1 : -1) * 0.2 * Ws + ((tp.col / 5 - 0.5) * 2) * 0.14 * Ws, (tp.row - 2) * 0.1 * H - 0.02 * H, -0.004);
       }
       tp.env = Math.max(0, tp.env - dt * 7); tp.x += ((tp.col / 5 - 0.5) * 2 - tp.x) * Math.min(1, dt * 12);
       tp.curl = [0.3, 0.3, 0.3, 0.3, 0.3].map((c, i) => c + (i === tp.finger + 1 ? 0.55 * tp.env : 0));
     }
-    scrMat.opacity = 0.55 + 0.35 * st.kbOp; sweep.position.y = ((t * 0.22) % 1 - 0.5) * Hs; spin.rotation.z = t * 0.9;
-    for (const s of ['L', 'R']) { const rp = ripples[s]; rp.userData.a = Math.max(0, rp.userData.a - dt * 2.6); rp.visible = rp.userData.a > 0.01; rp.scale.setScalar(0.03 * H * (1.8 - rp.userData.a)); rp.material.opacity = 0.9 * rp.userData.a; }
     if (kb.visible) {
       for (let i = 0; i < glow.length; i++) { glow[i] = Math.max(0, glow[i] - dt * 4.5); cc.copy(c0).lerp(c1, glow[i]); keys.setColorAt(i, cc); }
       keys.instanceColor.needsUpdate = true; kb.children[0].position.y = -0.012 * La + 0.003 * Math.sin(t * 3);
@@ -341,6 +299,6 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     }
   }
   const stop = () => { st.mode = 'idle'; st.until = 0; };
-  return { mode, report: L[0], rig, play, stop, update, pose: st, poseFn: pose, GESTURES: [...BOTH, ...RIGHT, 'idle'], reach: La, keyboard: kb, screen, arms: arm,
+  return { mode, report: L[0], rig, play, stop, update, pose: st, poseFn: pose, GESTURES: [...BOTH, ...RIGHT, 'idle'], reach: La, keyboard: kb, arms: arm,
     setAuto: (on) => { st.auto = !!on; }, setAmp: (a) => { st.amp = a; }, get gesture() { return st.mode; } };
 }

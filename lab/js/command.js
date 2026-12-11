@@ -49,8 +49,13 @@ export function buildCommand() {
   const box = (w, h, d, x, y, z, m = kbm) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.castShadow = true; return o; };
   for (let i = 0; i < 5; i++) { const s = slot(i), th = Math.atan2(s.x, s.z), r = TEAM.radius + TEAM.panelFront - 0.55, u = TEAM.deskTop, set = new THREE.Group();
     set.position.set(Math.sin(th) * r, u, Math.cos(th) * r); set.rotation.y = th;
-    // (no physical keyboard any more: each hero works a big holographic touch screen, built in anim.js at the same place)
+    // keyboard on its own stand at this hero's hand height (same 0.6 H up, 0.25 H forward as anim.js)
     const h = HEIGHTS[['ironman', 'captain', 'spiderman', 'hulk', 'blackwidow'][i]], ky = 0.6 * h + 0.37 - u, kz = TEAM.radius + 0.25 * h + GAP - r;
+    set.add(box(1.35, 0.06, 0.46, 0, ky - 0.03, kz));  // keyboard body
+    set.add(box(0.07, 0.6 * h, 0.07, 0, ky - 0.06 - 0.3 * h, kz + 0.12));  // stand
+    for (let k = 0; k < 4; k++) set.add(box(1.2, 0.012, 0.06, 0, ky + 0.006, kz - 0.16 + k * 0.105, M.cyanGlow));  // glowing key rows
+    set.add(box(0.28, 0.03, 0.2, 1.0, 0.015, 0.02));  // mouse pad
+    set.add(box(0.12, 0.05, 0.18, 1.0, 0.055, 0.02, M.cyanGlow));  // mouse
     set.add(box(0.7, 0.14, 0.44, -1.2, 0.07, 0));  // control module with knobs and a slider
     for (let k = 0; k < 3; k++) { const kn = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.07, 16), M.cyanGlow); kn.position.set(-1.4 + k * 0.2, 0.17, -0.08); set.add(kn); }
     set.add(box(0.5, 0.012, 0.05, -1.2, 0.146, 0.12, M.cyanGlow));
