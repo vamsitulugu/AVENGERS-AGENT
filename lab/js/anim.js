@@ -1,4 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
+import { GAP } from './layout.js';
 // Hand gestures and keyboard typing for a character (Iron Man by default).
 //  * If the .glb has a skeleton (arm / forearm / hand bones, any common naming: Mixamo, Rigify, Unreal, Blender .L/.R ...), the arms are moved
 //    with two-bone IK (works whatever the bind pose) and the fingers curl, so the REAL hands of the model type and gesture.
@@ -117,7 +118,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
 
   // ---- holographic keyboard (floats under the wrists, keys light up when pressed)
   const kb = new THREE.Group(); kb.visible = false;   // never added to the scene: the hands use the lab's real keyboard (command.js)
-  const K = at(0, 0.6 * H, 0.25 * H), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
+  const K = at(0, 0.6 * H, 0.25 * H + GAP), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
   kb.position.copy(K); kb.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(Lf, U, F));
   const glowMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(Wk * 1.08, Dk * 1.25), glowMat(0x2fd6ff, 0.16)); plate.rotation.x = -Math.PI / 2; plate.position.y = -0.012 * La; kb.add(plate);

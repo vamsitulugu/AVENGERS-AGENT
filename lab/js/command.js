@@ -2,17 +2,18 @@ import * as THREE from '../vendor/three.module.js';
 import { M, C } from './materials.js';
 import { screenMaterial } from './screens.js';
 import { HEIGHTS } from './avatars.js?v=13';
+import { GAP } from './layout.js';
 export const CORE_POS = new THREE.Vector3(0, 0, -2);
 // TEAM RING: the five characters stand in a circle on the platform, equally spaced (72 degrees apart); each has its own live glass screen.
 // Retune the whole formation here. Units are metres, in the platform's own frame (x = right, z = towards the viewer).
 export const TEAM = {
-  radius: 6.6,     // radius of the circle the characters stand on (platform rings are at 3.6 / 6.2 / 8.6). Originally 5.0; raise to stand closer to the desk, lower to stand further back
+  radius: 6.6 - GAP,     // radius of the circle the characters stand on (platform rings are at 3.6 / 6.2 / 8.6). Originally 5.0; raise to stand closer to the desk, lower to stand further back
   face: 'out',     // 'out' = everyone faces away from the centre (faces visible from outside); 'in' = everyone faces the centre
   deskIn: 7.4,     // inner radius of the round desk (its outer edge sits on the platform's outer blue ring, r = 8.6)
   deskOut: 8.6,    // outer radius of the round desk
   deskTop: 1.4,    // height of the desk top above the platform
   panelUp: 2.55,   // height of each glass screen's centre above the platform (it stands on the desk)
-  panelFront: 1.65, // how far each screen stands in FRONT of its character. Keep radius + panelFront = 8.25 so the desk, keyboards and screens stay put when you move the characters
+  panelFront: 1.65 + GAP, // how far each screen stands in FRONT of its character. Keep radius + panelFront = 8.25 so the desk, keyboards and screens stay put when you move the characters
   panelW: 4.0,     // screen width (the gap between neighbouring screens on the desk is about 9 m)
 };
 // Order around the circle (seen from above, left to right across the front): Iron Man, Captain America, Spider-Man (back), Hulk, Black Widow.
@@ -49,7 +50,7 @@ export function buildCommand() {
   for (let i = 0; i < 5; i++) { const s = slot(i), th = Math.atan2(s.x, s.z), r = TEAM.radius + TEAM.panelFront - 0.55, u = TEAM.deskTop, set = new THREE.Group();
     set.position.set(Math.sin(th) * r, u, Math.cos(th) * r); set.rotation.y = th;
     // keyboard on its own stand at this hero's hand height (same 0.6 H up, 0.25 H forward as anim.js)
-    const h = HEIGHTS[['ironman', 'captain', 'spiderman', 'hulk', 'blackwidow'][i]], ky = 0.6 * h + 0.37 - u, kz = TEAM.radius + 0.25 * h - r;
+    const h = HEIGHTS[['ironman', 'captain', 'spiderman', 'hulk', 'blackwidow'][i]], ky = 0.6 * h + 0.37 - u, kz = TEAM.radius + 0.25 * h + GAP - r;
     set.add(box(1.35, 0.06, 0.46, 0, ky - 0.03, kz));  // keyboard body
     set.add(box(0.07, 0.6 * h, 0.07, 0, ky - 0.06 - 0.3 * h, kz + 0.12));  // stand
     for (let k = 0; k < 4; k++) set.add(box(1.2, 0.012, 0.06, 0, ky + 0.006, kz - 0.16 + k * 0.105, M.cyanGlow));  // glowing key rows

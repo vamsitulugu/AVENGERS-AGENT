@@ -97,6 +97,7 @@ class Backend:
         self.prompts, self._answers = {}, {}
         self.prefill = {"id": 0, "text": ""}
         self.ears, self.waiting_heard, self.awake_until = None, [], 0.0
+        self.auto_face_started = False
         self._noise, self._mic_job = None, False
         self._old_io = None
         self._plan_timer = None
@@ -264,6 +265,34 @@ class Backend:
         self._break = True
         self._handle(text)
         return {"ok": True}
+
+    def auto_face(self):
+        """Called once by the lab page when Iron Man is on screen: scan the boss's face without any button or typing."""
+        if not self.ready:
+            return {"ok": False, "error": "not ready"}
+        if self.auto_face_started:
+            return {"ok": True, "already": True}
+        self.auto_face_started = True
+        self._submit_job(("fn", self._auto_face_job))
+        return {"ok": True}
+
+    def _auto_face_job(self):
+        from team import vision
+        core = self._m.core
+        core.emit("route", label="IRON_MAN")
+        msg = vision.make_tools(core)[0](via_rule="1")
+        user = vision.LAST.get("name")
+        if msg == vision.GREETING and user:
+            self.note(f"FACE ID: {user} recognised. Access granted.", "ok")
+            self._add("agent", "IRON_MAN", msg)
+            if core.VOICE_ON:
+                try:
+                    core.say("IRON_MAN", msg)
+                except Exception:
+                    pass
+        else:
+            self.note("FACE ID: " + msg, "bad")
+        core.emit("idle")
 
     def _handle(self, text):
         core, low = self._m.core, text.lower()
@@ -740,6 +769,13 @@ class Backend:
                 self._bump()
             time.sleep(15)
 
+    def _face(self):
+        try:
+            from team import vision
+            return dict(vision.LAST)
+        except Exception:
+            return {"state": "idle", "name": "", "text": ""}
+
     # ------------------------------------------------------------------ what the panel polls
     def snapshot(self, since=0):
         """Only what changed since `since` (a seq the panel already applied): cheap to poll several times a second."""
@@ -751,4 +787,4 @@ class Backend:
                     "tail": self._tail, "ready": self.ready, "init_error": self.init_error, "version": self.version, "model": self.model,
                     "busy": self.busy, "forced": self.forced, "plan": self.plan_text, "tasks": self.tasks, "memory": self.memory,
                     "ollama": self.ollama, "approvals": self.approvals, "toggles": dict(self.toggles), "mic": self.mic, "speaking": self.speaking,
-                    "prompts": list(self.prompts.values()), "prefill": self.prefill}
+                    "prompts": list(self.prompts.values()), "prefill": self.prefill, "face": self._face()}

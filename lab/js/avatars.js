@@ -11,10 +11,10 @@ import { PERSONA } from './emotion.js';
 // They never walk anywhere: when their agent is chosen / working their floor ring and a light beam switch on in the agent colour.
 // Tuning without editing code: open the lab with ?yaw=ironman:180,hulk:90 (turn a model) and/or ?h=hulk:2.8 (height in metres).
 const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so the characters read clearly from the wide shot
-  ironman: { match: /iron/i, height: 3.2, yaw: 0 },
+  ironman: { match: /iron/i, height: 3.2, yaw: 0, anim: { fingers: 0.15 } },
   captain: { match: /captain|america/i, height: 3.3, yaw: 0, hide: /thor|hammer|mjolnir/i },  // the supplied file also contains Thor's hammer
-  spiderman: { match: /spider/i, height: 3.0, yaw: 0 },
-  hulk: { match: /hulk/i, height: 4.4, yaw: 0 },
+  spiderman: { match: /spider/i, height: 3.0, yaw: 0, anim: { fingers: 0.3 } },
+  hulk: { match: /hulk/i, height: 4.4, yaw: 0, anim: { fingers: 0, roll: 0.6, bend: 0.35, screenDist: 1.08, screenDrop: 0.34 } },   // Hulk's hands stay in their model pose (curling them crushes the mesh); arms nearly straight
   blackwidow: { match: /widow|natasha/i, height: 3.0, yaw: 0 },
 };
 export const HEIGHTS = Object.fromEntries(Object.entries(CONFIG).map(([k, v]) => [k, v.height]));
@@ -69,6 +69,7 @@ class SpecGlossPlugin {
   }
 }
 
+let TUNING = {};  // optional lab/avatar_tuning.json, e.g. {"hulk": {"fingers": 0, "roll": 0.6}}: change hand behaviour without touching code
 const turn = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
 export function createAvatars({ renderer, lab, command, live, director }) {
@@ -88,14 +89,14 @@ export function createAvatars({ renderer, lab, command, live, director }) {
     const st = {}; prepare(root, env, st);
     normalise(holder, root, parseFloat(hOv[id]) || cfg.height);
     pivot.add(root); pivot.rotation.y = THREE.MathUtils.degToRad(parseFloat(yawOv[id]) || cfg.yaw); holder.add(pivot);
-    const anchor = anchors[id], H = parseFloat(hOv[id]) || cfg.height, col = new THREE.Color(AGENT_META[id].color);
+    const anchor = anchors[id], H = parseFloat(hOv[id]) || cfg.height, col = new THREE.Color(AGENT_META[id].color), crew = new THREE.Group(); anchor.add(crew);   // crew = the hero + ring + beam + stand: it can slide back and forth without moving the desk screen that belongs to the anchor
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 0.95, 64), new THREE.MeshBasicMaterial({ color: IDLE_COLOR, transparent: true, opacity: 0.7, toneMapped: false, depthWrite: false }));
-    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; anchor.add(ring);
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.02; crew.add(ring);
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.95, H * 1.5, 40, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
-    beam.position.y = H * 0.75; anchor.add(beam);  // soft light column that switches on while this agent works
-    const hit = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, H, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.name = 'hit_' + id; hit.position.y = H / 2; anchor.add(hit);
-    const key = new THREE.SpotLight(0xcfeeff, 90, 18, 0.34, 0.9, 1.4), aim = new THREE.Object3D(); key.position.set(0, H * 1.5, 5); aim.position.set(0, H * 0.5, 0); anchor.add(key, aim); key.target = aim;  // narrow front-top spotlight: dark suits stay readable, no glare on the floor
-    anchor.add(holder);
+    beam.position.y = H * 0.75; crew.add(beam);  // soft light column that switches on while this agent works
+    const hit = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, H, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.name = 'hit_' + id; hit.position.y = H / 2; crew.add(hit);
+    const key = new THREE.SpotLight(0xcfeeff, 90, 18, 0.34, 0.9, 1.4), aim = new THREE.Object3D(); key.position.set(0, H * 1.5, 5); aim.position.set(0, H * 0.5, 0); crew.add(key, aim); key.target = aim;  // narrow front-top spotlight: dark suits stay readable, no glare on the floor
+    crew.add(holder);
     let mixer = null; const clips = gltf.animations || [];
     if (clips.length) {
       const clip = clips.find((a) => /idle|stand|breath/i.test(a.name)) || (clips.length === 1 ? clips[0] : null);
@@ -106,8 +107,27 @@ export function createAvatars({ renderer, lab, command, live, director }) {
     // Either one failing on an unusual model switches only itself off; the character still stands there as before.
     holder.updateWorldMatrix(true, true);
     let anim = null, perf = null;
-    try { anim = createAnimator({ pivot, root, holder, H, say, label: AGENT_META[id].name }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
+    try { anim = createAnimator({ pivot, root, holder, H, say, label: AGENT_META[id].name, tune: { ...(cfg.anim || {}), ...(TUNING[id] || {}) } }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
     catch (e) { console.warn(`[avatar ${id}] hand animation off:`, e); }
+    // small stand for the hologram touch screen: a column from the platform floor up to the underside of the panel (the panel is made in anim.js)
+    if (anim && anim.screen) {
+      pivot.updateMatrix();
+      // Stand-off: every touch screen stands at the same place (screenR), so each hero is moved back or forward by exactly the distance his own arms need.
+      // A hero with long arms (Hulk) ends up further back than a smaller one. Override per hero with {"hulk": {"screenR": 6.9}} in lab/avatar_tuning.json.
+      const sr = parseFloat((TUNING[id] || {}).screenR) || command.userData.screenR, kz = anim.screen.center.clone().applyMatrix4(pivot.matrix).z;
+      crew.position.z = sr - command.userData.teamRadius - kz;
+      const k = anim.screen.bottom.clone().applyMatrix4(pivot.matrix), top = k.y - 0.02;   // the column ends under the bottom edge of the upright screen
+      if (top > 0.3) {
+        const metal = new THREE.MeshStandardMaterial({ color: 0x0a1016, metalness: 0.6, roughness: 0.4 }), glow = new THREE.MeshBasicMaterial({ color: 0x4fdcff, toneMapped: false }), st = new THREE.Group();
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.07, 32), metal); base.position.y = 0.035;
+        const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.014, 6, 48), glow); ringB.rotation.x = Math.PI / 2; ringB.position.y = 0.075;
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, top, 16), metal); col.position.y = top / 2;
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.012, top * 0.8, 0.012), glow); strip.position.set(0, top / 2, 0.062);
+        const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.09, 0.1, 24), metal); collar.position.y = top - 0.05;
+        const ringT = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.012, 6, 40), glow); ringT.rotation.x = Math.PI / 2; ringT.position.y = top;
+        st.add(base, ringB, col, strip, collar, ringT); st.position.set(k.x, 0, k.z); st.traverse((o) => { if (o.isMesh) o.castShadow = true; }); crew.add(st);
+      }
+    }
     try { perf = createPerformer({ id, root, pivot, holder, H, color: col.getHex(), getCamera: () => window.AvengersLab && window.AvengersLab.camera }); }
     catch (e) { console.warn(`[avatar ${id}] face / head animation off:`, e); }
     by[id] = { id, holder, pivot, root, ring, beam, mixer, anim, perf, gk: 0, lean: 0, k: 0, baseScaleY: root.scale.y, stats: st };
@@ -115,6 +135,7 @@ export function createAvatars({ renderer, lab, command, live, director }) {
   }
 
   const ready = (async () => {
+    try { TUNING = await (await fetch('avatar_tuning.json', { cache: 'no-store' })).json(); } catch (e) { TUNING = {}; }
     let files = []; try { files = (await (await fetch('/avatars/index.json', { cache: 'no-store' })).json()).files || []; } catch (e) { /* server without avatars */ }
     if (!files.length) { say('NO AVATAR FILES FOUND (5_characters-Avatars/*.glb)', 6000); return; }
     let n = 0;

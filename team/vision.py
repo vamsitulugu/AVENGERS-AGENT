@@ -24,6 +24,7 @@ MODEL_FILES = {
     "face_recognition_sface_2021dec.onnx": _BASE + "face_recognition_sface/face_recognition_sface_2021dec.onnx",
 }
 STATE = {"user": None, "when": 0.0}   # who was recognised last
+LAST = {"state": "idle", "name": "", "text": ""}   # newest scan result, shown in the lab panel (idle / scanning / ok / fail / none)
 
 
 # ------------------------------------------------------------------ pure helpers (unit-tested)
@@ -163,7 +164,7 @@ def detect(core, frame):
     cv2 = _cv2()
     if "det" not in _NETS:
         det_p, rec_p = ensure_models(core)
-        _NETS["det"] = cv2.FaceDetectorYN.create(det_p, "", (320, 320), 0.8, 0.3, 5000)
+        _NETS["det"] = cv2.FaceDetectorYN.create(det_p, "", (320, 320), 0.6, 0.3, 5000)
         _NETS["rec"] = cv2.FaceRecognizerSF.create(rec_p, "")
     h, w = frame.shape[:2]
     _NETS["det"].setInputSize((w, h))
@@ -183,6 +184,7 @@ def make_tools(core):
             return "DENIED: camera not used."
         db = load_faces(core)
         if not db:
+            LAST.update(state="none", name="", text="No face saved yet")
             return "I do not know your face yet. Say: enroll my face"
         names = []
 
@@ -192,21 +194,30 @@ def make_tools(core):
                 names.append(who)
             return bool(who)
 
+        LAST.update(state="scanning", name="", text="Scanning")
+        got, seen = [], 0
         try:
-            got, seen = capture(core, 3, 8.0, "scan", "Scanning", accept=mine)
+            for _try in range(2):      # one more go if the first 8 seconds saw nothing (camera still waking up)
+                got, seen = capture(core, 3, 8.0, "scan", "Scanning", accept=mine)
+                if seen:
+                    break
         except RuntimeError as e:
             show("fail", "Camera error", hold=4)
+            LAST.update(state="fail", name="", text="Camera error")
             return f"ERROR: {e}"
         if not seen:
             show("fail", "No face found", hold=4)
+            LAST.update(state="fail", name="", text="No face found")
             return "I cannot see a face. Look at the camera in good light and try again."
         name = max(set(names), key=names.count) if len(got) >= 3 else None   # 3 matching frames needed
         core.log(f"[vision] face scan -> {name or 'unknown'} ({len(got)}/3 frames)")
         if not name:
             show("fail", "Access denied", hold=4)
+            LAST.update(state="fail", name="Unknown", text="Access denied")
             return "I do not recognise you, so I stay locked. (Say 'enroll my face' if you are the boss.)"
         show("ok", "Welcome, " + name, 1.0, hold=4)
         STATE.update(user=name, when=time.time())
+        LAST.update(state="ok", name=name, text="Recognised")
         return GREETING
 
     def face_enroll(name="boss"):

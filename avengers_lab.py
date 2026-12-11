@@ -31,7 +31,7 @@ ACTIONS = {
     "send": lambda d: BACKEND.send(d.get("text")), "force": lambda d: BACKEND.force(d.get("agent")),
     "toggle": lambda d: BACKEND.toggle(d.get("name"), d.get("on")), "mic": lambda d: BACKEND.mic_button(),
     "answer": lambda d: BACKEND.answer(d.get("id"), d.get("ok") is True), "decide": lambda d: BACKEND.decide(d.get("id"), d.get("ok") is True),
-    "cancel": lambda d: BACKEND.cancel(d.get("id")), "stop": lambda d: BACKEND.stop_toggle(), "clear": lambda d: BACKEND.clear() or {"ok": True},
+    "cancel": lambda d: BACKEND.cancel(d.get("id")), "stop": lambda d: BACKEND.stop_toggle(), "autoscan": lambda d: BACKEND.auto_face(), "clear": lambda d: BACKEND.clear() or {"ok": True},
 }
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
