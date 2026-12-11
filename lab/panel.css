@@ -106,3 +106,33 @@ header .brand{height:86px;width:auto;margin-left:-10px;-webkit-mask-image:linear
 #panel main>.row .hero.active{box-shadow:inset 0 0 0 3px #fff,inset 0 0 0 5px var(--c),0 0 20px 5px var(--c)}
 .hero i{position:relative}#panel main>.row .hero i{width:100%;height:100%}#panel main>.row .hero svg{width:24px;height:24px}
 .hero i img{position:absolute;inset:4px;width:calc(100% - 8px);height:calc(100% - 8px);object-fit:cover;border-radius:50%}.hero i.art svg{visibility:hidden}
+
+/* ===== hover-expand side rail (Supabase style) ===== */
+#panel{grid:minmax(0,1fr)/72px minmax(0,1fr);column-gap:12px}
+#panel nav{position:relative;z-index:30;justify-self:start;align-self:stretch;width:72px;padding:12px 11px;gap:6px;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;border:1px solid #17325a;border-radius:16px;background:linear-gradient(180deg,#0c1d3a,#07111f);transition:width .24s cubic-bezier(.2,.8,.2,1),background .2s,box-shadow .24s,border-color .2s}
+#panel nav::-webkit-scrollbar{display:none}
+#panel nav:hover,#panel nav:has(:focus-visible){width:236px;border-color:#2f8cff;background:linear-gradient(180deg,#0f2650f7,#08162cf7);box-shadow:0 0 0 1px #2f8cff44,18px 0 44px #000d,0 0 28px #1f7bff44;backdrop-filter:blur(12px)}
+#panel nav .row{gap:6px}
+#panel nav button{position:relative;width:100%;height:46px;padding:0 14px;gap:16px;align-items:center;white-space:nowrap;overflow:hidden;border-radius:12px;color:#b9cbe6;transition:background .15s,border-color .15s,box-shadow .15s,color .15s}
+#panel nav button svg{flex:none;width:22px;height:22px}
+#panel nav button:hover{background:#12305c;border-color:#2f8cff55;color:#fff}
+#panel nav button span{display:inline!important;opacity:0;transform:translateX(-8px);transition:opacity .15s,transform .22s;pointer-events:none}
+#panel nav:hover button span,#panel nav:has(:focus-visible) button span{opacity:1;transform:none;transition-delay:.07s}
+#panel nav button.on{color:#fff}
+#panel nav .row button.on::after{content:"";position:absolute;right:9px;top:9px;width:7px;height:7px;border-radius:50%;background:#3ddc84;box-shadow:0 0 8px #3ddc84}
+#panel nav:hover .row button.on::after{top:50%;right:16px;margin-top:-3.5px}
+#panel nav hr{margin:4px 0;border-top-color:#1b3a68}
+#panel nav .danger{margin-top:auto;color:#ffd9dc}
+
+/* ===== agent power cards ===== */
+#panel #log .acard{white-space:normal;margin-bottom:14px;padding:6px 14px 14px;border:1px solid #1d3c6b;border-left:4px solid var(--c);border-radius:14px;background:linear-gradient(160deg,#0b1a33,#07111f)}
+#panel #log .acard .hero{margin:0;padding:6px 0;border:0;background:none;box-shadow:none}
+#panel .acard .role{margin:0 0 10px;color:#9fc2ee;font-size:13px}
+#panel .acard .powers{list-style:none;margin:0 0 12px;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px}
+#panel .acard .powers li{display:flex;flex-direction:column;gap:2px;padding:9px 12px;border:1px solid #1a3560;border-radius:10px;background:#0a1730;line-height:1.35}
+#panel .acard .powers b{color:var(--c);font-size:13px}
+#panel .acard .powers span{color:#b9c9e2;font-size:12.5px}
+#panel .acard .try{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#panel .acard .try em{font-style:normal;color:#7f95b8;font-size:12px;margin-right:4px}
+#panel .acard .chip{padding:5px 12px;border-radius:999px;font-size:12px;background:#0d2145;border-color:#244a85;color:#d6e6ff}
+#panel .acard .chip:hover{border-color:var(--c);box-shadow:0 0 10px color-mix(in srgb,var(--c) 50%,transparent)}

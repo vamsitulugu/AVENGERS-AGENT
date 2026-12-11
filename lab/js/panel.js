@@ -1,3 +1,4 @@
+import { POWERS } from './powers.js';
 // The command centre: everything the old desktop window did, talking to lab_backend.py through avengers_lab.py.
 export function createPanel(focus, IDS, META) {
   const root = document.getElementById('panel');
@@ -15,6 +16,16 @@ export function createPanel(focus, IDS, META) {
     face.append(el('img', { src: `assets/${file}.png`, alt: '', onload: (e) => face.classList.add('art'), onerror: (e) => e.target.remove() }));
     b.append(face, el('span', { textContent: META[id].name }));
     return b;
+  };
+  // Agents tab: one card per hero with what that hero can do and things to try
+  const agentCard = (id) => {
+    const P = POWERS[META[id].label], c = el('div', { className: 'acard' });
+    c.style.setProperty('--c', hex(id));
+    if (!P) return hero(id);
+    c.append(hero(id), el('p', { className: 'role', textContent: P.role }),
+      el('ul', { className: 'powers' }, ...P.powers.map(([t, d]) => el('li', {}, el('b', { textContent: t }), el('span', { textContent: d })))),
+      el('div', { className: 'try' }, el('em', { textContent: 'Try saying' }), ...P.try.map((q) => btn(q, () => { input.value = q; input.focus(); }, 'chip'))));
+    return c;
   };
   const ICONS = { // one icon per specialist job: engineering, planning, communication, execution, research
     IRON_MAN: 'M8 6l-6 6 6 6M16 6l6 6-6 6M14 4l-4 16', CAPTAIN: 'M8 4H5v17h14V4h-3M8 2h8v4H8zM8 11l2 2 3-4M8 17h8', SPIDER_MAN: 'M3 4h18v13H10l-5 4v-4H3zM8 10.500h.1M12 10.500h.1M16 10.500h.1',
@@ -39,7 +50,7 @@ export function createPanel(focus, IDS, META) {
     if (name === 'Home') { log.replaceChildren(...rows.values()); log.scrollTop = log.scrollHeight; return; }
     if (name === 'Commands') return log.replaceChildren(...['/help', '/team', '/tools', '/plan', '/memory', '/undo', '/selftest', '/mictest']
       .map((c) => btn(c, () => { input.value = c; input.focus(); }, 'cmd')));
-    if (name === 'Agents') return log.replaceChildren(...IDS.map(hero));
+    if (name === 'Agents') return log.replaceChildren(...IDS.map(agentCard));
     if (name === 'Settings') return log.replaceChildren(el('p', { textContent: 'Voice and safety switches are in the left bar.' }), btn('Clear chat', () => post('clear'), 'cmd'));
     let text = name === 'Tasks' ? snap.tasks : snap.memory;
     if (name === 'History') { const a = await (await fetch('/api/audit')).json(); text = a.error || a.rows.join('\n'); }
