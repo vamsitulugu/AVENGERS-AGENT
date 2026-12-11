@@ -1,0 +1,735 @@
+"""
+AVENGERS Lab backend - everything the old desktop window (avengers_gui.py) did, without Tk.
+
+One process now runs the 3D lab AND the agents. The lab's control panel (right side of the lab window) talks to this class
+through the small HTTP API in avengers_lab.py:
+
+  * console       - what the agents print, sorted into chat bubbles (you / hero reply / tool use / ok / failed / plan)
+  * jobs          - one worker thread runs requests, /plan, /team ... one at a time, exactly like the old window
+  * voice         - always-open mic (talk mode), push-to-talk, Telugu mode, speak-replies toggle
+  * approvals     - the computer service's Approve / Reject / Cancel / EMERGENCY STOP, plus its audit history
+  * prompts       - "allow this?" and "move to the Recycle Bin?" questions that block the agent until you answer
+  * tasks/memory  - the same two side panels
+
+avengers_core.py is not changed. Heavy imports (core, whisper, ...) happen on a background thread, so the lab window opens
+instantly; if they fail, the panel shows why instead of the whole lab dying.
+"""
+import os
+import queue
+import re
+import sys
+import threading
+import time
+import uuid
+from types import SimpleNamespace
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+AWAKE_SECONDS = float(os.environ.get("AVENGERS_AWAKE", "60"))  # after an answer you can keep talking without saying "Hey Avengers"
+LABELS = ("IRON_MAN", "CAPTAIN", "SPIDER_MAN", "HULK", "BLACK_WIDOW", "CHAT")
+CONSOLE_LEN = 400      # chat rows kept
+ROW_MAX = 4000         # characters kept per row
+PROMPT_TIMEOUT = 600   # an unanswered permission question is DENIED after this many seconds
+BY = "user:lab"        # who the computer service's audit trail names for decisions made in this panel
+TOGGLES = ("voice", "talk", "telugu", "autorun")
+
+
+def classify(line, titles):
+    """One printed line -> (kind, who, text). kind is None for a plain line. titles maps a hero's title to its label."""
+    t = line.strip()
+    if "[OK]" in t or "[PASS]" in t:
+        return "ok", "", t
+    if "[FAILED]" in t or "[FAIL]" in t or t.startswith(("ERROR", "[PLAN] Stopped")):
+        return "bad", "", t
+    if t.startswith("[PLAN]") or t.startswith("--- Step"):
+        return "plan", "", t
+    if t.startswith("[PERMISSION]"):
+        return "perm", "", t
+    m = re.match(r"AVENGERS \[([^\]]+)\]>\s*(.*)", t, re.S)
+    if m:
+        return "agent", titles.get(m.group(1), ""), m.group(2).strip()
+    m = re.match(r"\[([^\]]+)\]\s*(.*)", t, re.S)
+    if m and m.group(1) in titles:
+        return "tool", titles[m.group(1)], m.group(2).strip() or t
+    return None, "", t
+
+
+class _Writer:
+    """Replaces sys.stdout / sys.stderr so everything the agents print lands in the panel."""
+    encoding, errors = "utf-8", "replace"
+
+    def __init__(self, sink):
+        self.sink = sink
+
+    def write(self, s):
+        if s:
+            self.sink(s)
+        return len(s or "")
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+
+class Backend:
+    def __init__(self, state, modules=None):
+        """state: lab_bridge.LabState (agent status for the characters). modules: tests pass fakes here."""
+        self.state = state
+        self._m = modules
+        self._lock = threading.RLock()
+        self.seq, self.epoch, self._next = 1, 0, 1
+        self.console, self._tail, self._break = [], "", True
+        self.jobs = queue.Queue()
+        self.chat_log = []
+        self.forced = None
+        self.busy = False
+        self.ready, self.init_error = False, ""
+        self.version, self.model = "", ""
+        self.titles = {}
+        self.tasks, self.memory, self.plan_text = "", "", ""
+        self.ollama = {"ok": None, "text": "checking..."}
+        self.approvals = None
+        self._seen = set()
+        self.toggles = {k: False for k in TOGGLES}
+        self.mic = ""
+        self.prompts, self._answers = {}, {}
+        self.prefill = {"id": 0, "text": ""}
+        self.ears, self.waiting_heard, self.awake_until = None, [], 0.0
+        self._noise, self._mic_job = None, False
+        self._old_io = None
+        self._plan_timer = None
+
+    # ------------------------------------------------------------------ small helpers
+    def _bump(self):
+        with self._lock:
+            self.seq += 1
+            return self.seq
+
+    def _add(self, kind, who, text):
+        with self._lock:
+            row = {"id": self._next, "kind": kind, "who": who, "text": str(text)[:ROW_MAX], "t": round(time.time(), 1), "v": 0}
+            self._next += 1
+            self.console.append(row)
+            del self.console[:-CONSOLE_LEN]
+            row["v"] = self._bump()
+        return row
+
+    def note(self, text, kind="dim"):
+        """A message from the lab itself (not from an agent)."""
+        text = str(text).rstrip("\n")
+        if text.strip():
+            self._add(kind, "", text)
+            self._break = True
+
+    def feed(self, chunk):
+        """Everything printed anywhere in the process arrives here, possibly in pieces; rows are made per finished line."""
+        with self._lock:
+            s = ANSI.sub("", str(chunk)).replace("\r\n", "\n")
+            if "\r" in s:  # progress bars rewrite the same line
+                s = "\n".join(p.rsplit("\r", 1)[-1] for p in s.split("\n"))
+            parts = (self._tail + s).split("\n")
+            self._tail = parts.pop()[-ROW_MAX:]
+            for line in parts:
+                self._line(line)
+            self._bump()
+
+    def _line(self, line):
+        if not line.strip():
+            self._break = True
+            return
+        kind, who, text = classify(line, self.titles)
+        last = self.console[-1] if self.console else None
+        if kind is None:
+            if last and not self._break and last["kind"] == "agent" and not line.startswith("  "):  # the rest of a hero's multi-line reply
+                last["text"] = (last["text"] + "\n" + line.strip())[:ROW_MAX]
+                last["v"] = self._bump()
+            else:
+                self._add("dim" if line.lstrip().startswith("(") else "plain", "", line.rstrip())
+        else:
+            self._add(kind, who, text)
+        self._break = False
+
+    def clear(self):
+        with self._lock:
+            self.console, self._tail, self._break = [], "", True
+            self.epoch += 1
+            self._bump()
+
+    # ------------------------------------------------------------------ start up
+    def start(self, hook_stdio=True):
+        if hook_stdio:
+            self._old_io = (sys.stdout, sys.stderr)
+            sys.stdout = sys.stderr = _Writer(self.feed)
+        threading.Thread(target=self._boot, daemon=True, name="lab-boot").start()
+
+    def stop(self):
+        if self.ears:
+            self._stop_ears()
+        if self._old_io:
+            sys.stdout, sys.stderr = self._old_io
+            self._old_io = None
+
+    def _load(self):
+        if self._m is not None:
+            return
+        import avengers_core as core
+        import computer_service.launcher as launcher
+        import voice_engine
+        from computer_service import client, panel_logic
+        from team import telugu, tenglish, voice_rules
+        self._m = SimpleNamespace(core=core, telugu=telugu, tenglish=tenglish, voice_rules=voice_rules, voice_engine=voice_engine,
+                                  launcher=launcher, client=client, panel_logic=panel_logic)
+
+    def _boot(self):
+        try:
+            self._load()
+            m = self._m
+            core = m.core
+            core.USE_COLOR = False  # the panel does its own colours
+            core.EVENT_HOOK = self._hook
+            core.CONFIRM_HOOK = self._confirm_from_worker
+            m.voice_rules.ON_ASK = self._delete_ask
+            m.voice_rules.ON_DONE = self._delete_done
+            self.version, self.model = core.VERSION, core.MODEL
+            self.titles = {s["title"]: lb for lb, s in core.SPECIALISTS.items()}
+        except Exception as e:
+            self.init_error = f"{type(e).__name__}: {e}"
+            self.note(f"ERROR: the agent could not start - {self.init_error}\n  The lab still works, but nothing can be asked yet. "
+                      "Start it from the AVENGERS virtual environment (start_avengers_lab.bat).", "bad")
+            self._bump()
+            return
+        threading.Thread(target=self._worker, daemon=True, name="lab-worker").start()
+        threading.Thread(target=self._ollama_watch, daemon=True, name="lab-ollama").start()
+        threading.Thread(target=self._start_service, daemon=True, name="lab-service").start()
+        threading.Thread(target=self._preload_speech, daemon=True, name="lab-speech").start()
+        self.ready = True
+        print(f"AVENGERS Core v{self.version}  |  model: {self.model}  |  type /help for commands")
+        print("Ask in plain words, or use the mic button. Click a hero to force that specialist.")
+        self._submit_job(("panels",))
+        try:
+            if m.telugu.saved_on() or os.environ.get("AVENGERS_TELUGU") == "1":
+                self.toggle("telugu", True)
+        except Exception:
+            pass
+        if os.environ.get("AVENGERS_AUTOTALK", "1") != "0":  # start hands-free: just say "Hey Avengers"
+            threading.Timer(2.5, lambda: self.toggle("talk", True)).start()
+        self._bump()
+
+    def _preload_speech(self):
+        try:
+            self._m.core._load_whisper()
+        except Exception:
+            pass  # the mic button reports the problem
+
+    # ------------------------------------------------------------------ agent events -> characters + plan line
+    def _hook(self, kind, info):
+        try:
+            self.state.apply(kind, info)  # drives the characters / camera in the lab
+        except Exception:
+            pass
+        info = info or {}
+        if kind == "plan":
+            self._set_plan(f"Plan: {len(info.get('steps') or [])} steps")
+        elif kind == "step":
+            self._set_plan(f"Plan: step {info.get('index')} of {info.get('total')} - {str(info.get('task', ''))[:60]}")
+        elif kind == "plan_done":
+            self._set_plan("Plan finished" if info.get("ok") else "Plan stopped: a step failed", clear_after=6)
+        self._bump()
+
+    def _set_plan(self, text, clear_after=0):
+        with self._lock:
+            self.plan_text = text
+            if self._plan_timer:
+                self._plan_timer.cancel()
+            if clear_after:
+                self._plan_timer = threading.Timer(clear_after, lambda: self._set_plan(""))
+                self._plan_timer.daemon = True
+                self._plan_timer.start()
+            self._bump()
+
+    # ------------------------------------------------------------------ input
+    def send(self, text, voice=False):
+        text = (text or "").strip()[:2000]
+        if not text:
+            return {"ok": False, "error": "empty"}
+        if not self.ready:
+            self.note(self.init_error and f"ERROR: {self.init_error}" or "The agents are still starting. Try again in a moment.", "bad" if self.init_error else "dim")
+            return {"ok": False, "error": "not ready"}
+        if self.busy and not voice:
+            return {"ok": False, "error": "busy"}
+        self._add("you", "", text)
+        self._break = True
+        self._handle(text)
+        return {"ok": True}
+
+    def _handle(self, text):
+        core, low = self._m.core, text.lower()
+        if low in ("exit", "quit"):
+            self.note("  Close this window to exit.")
+        elif low == "/help":
+            self.note(core.HELP.replace("  /talk ", "  (/talk and /listen are for the terminal; use the Mic button here)\n  /talk ", 1))
+        elif low == "/tools":
+            for s in core.SPECIALISTS.values():
+                self.note(f"  {s['title']}: " + (", ".join(s["tools"]) or "(no tools, talk only)"))
+        elif low.startswith("/agent"):
+            lb = core.pick_agent(text[6:])
+            if lb:
+                self.forced = None
+                self.force(lb)
+            else:
+                self.note("  Unknown specialist. Try: iron, captain, spider, hulk, widow, chat", "bad")
+        elif low == "/auto":
+            if self.forced:
+                self.force(self.forced)
+        elif low.startswith("/voice"):
+            self.toggle("voice", low.endswith("on"))
+            self.note(f"  Voice replies: {'on' if core.VOICE_ON else 'off'}")
+        elif low == "/reset":
+            self.chat_log.clear()
+            self.note("  Conversation memory cleared.")
+        elif low in ("/talk", "/listen", "/mictest"):
+            self.note("  Use the Mic button here. (/talk, /listen and /mictest run in the terminal version.)")
+        elif low == "/memory":
+            self._submit_job(("fn", lambda: print(core.recall())))
+        elif low == "/selftest":
+            self._submit_job(("fn", core.selftest))
+        elif low == "/undo":
+            self._submit_job(("fn", lambda: print(core.organize_undo())))
+        elif low.startswith(("/organize", "/organise")):
+            parts = text.split(None, 1)
+            self._submit_job(("organize", parts[1].strip() if len(parts) > 1 else "Downloads"))
+        elif low.startswith("/team"):
+            goal = text[5:].strip()
+            if goal:
+                import team.orchestrator as _team
+                self._submit_job(("fn", lambda g=goal: _team.run_team(core, g, self.chat_log)))
+            else:
+                self.note("  Usage: /team make a 5 day study plan for physics, then add a note about it")
+        elif low.startswith("/plan"):
+            goal = text[5:].strip()
+            if goal:
+                self._submit_job(("plan", goal))
+            else:
+                self.note("  Usage: /plan research the latest python version, then add a note about it")
+        elif low.startswith("/"):
+            self.note("  Unknown command. Type /help.")
+        elif core.looks_like_shell(text):
+            self.note("  That looks like a terminal command, not a request for me. Run it in PowerShell.", "bad")
+        else:
+            self._submit_job(("req", text))
+
+    def force(self, label):
+        """Click a hero: force that specialist; click again for automatic routing."""
+        if label not in LABELS:
+            return {"ok": False, "error": "unknown agent"}
+        self.forced = None if self.forced == label else label
+        if self.ready:
+            title = self._m.core.SPECIALISTS[self.forced]["title"] if self.forced else ""
+            self.note(f"Forced specialist: {title} (click the hero again for automatic routing)" if self.forced else "Automatic routing on.")
+        self._bump()
+        return {"ok": True, "forced": self.forced}
+
+    # ------------------------------------------------------------------ toggles
+    def toggle(self, name, on):
+        if name not in TOGGLES:
+            return {"ok": False, "error": "unknown switch"}
+        on = bool(on)
+        if name == "autorun":
+            self.toggles["autorun"] = on
+        elif not self.ready:
+            return {"ok": False, "error": "not ready"}
+        elif name == "voice":
+            self.toggles["voice"] = self._m.core.VOICE_ON = on
+        elif name == "telugu":
+            self._set_telugu(on)
+        elif name == "talk":
+            self._set_talk(on)
+        self._bump()
+        return {"ok": True, "toggles": dict(self.toggles)}
+
+    def _set_telugu(self, on):
+        m = self._m
+        import avengers_voice
+        avengers_voice.set_language("te" if on else "en")
+        m.telugu.ENABLED = on
+        m.telugu.save(on)
+        self.toggles["telugu"] = on
+        if on:
+            m.core.VOICE_ON = self.toggles["voice"] = True
+            self.note("Telugu mode on. Talk in Telugu or Telugu+English. Replies show in Roman Telugu and are spoken in Telugu. Needs internet.")
+        else:
+            self.note("English mode on.")
+
+    def _set_talk(self, on):
+        self.toggles["talk"] = on
+        if on:
+            self._m.core.VOICE_ON = self.toggles["voice"] = True
+            self.note("Talk mode on: say 'Hey Avengers' or a hero's name first. Say 'stop listening' to end.")
+            self._start_ears()
+        else:
+            self._stop_ears()
+            self.note("Talk mode off.")
+
+    # ------------------------------------------------------------------ voice
+    _EAR_TEXT = {"listening": "listening - speak now", "hearing": "hearing you...", "muted": "hero speaking...", "mic lost": "mic problem - retrying"}
+
+    def _set_mic(self, text):
+        self.mic = text
+        self._bump()
+
+    def _start_ears(self):
+        if self.ears:
+            return
+        try:
+            import avengers_voice
+            self.ears = self._m.voice_engine.Ears(self._on_utterance, on_state=lambda st: self._set_mic(self._EAR_TEXT.get(st, st)),
+                                                  on_barge=avengers_voice.stop_speaking)
+            self._m.core.SPEAK_HOOK = (self.ears.mute, self.ears.unmute)
+            self.ears.start()
+        except Exception as e:
+            self.ears = None
+            self.toggles["talk"] = False
+            self.note(f"ERROR: the microphone could not start - {type(e).__name__}: {e}\n  Talk mode switched off.", "bad")
+
+    def _stop_ears(self):
+        ears, self.ears = self.ears, None
+        self._m.core.SPEAK_HOOK = None
+        if ears:
+            try:
+                ears.stop()
+            except Exception:
+                pass
+        self._set_mic("")
+
+    def _on_utterance(self, audio):
+        """Runs on the ears' own thread for every finished phrase, while the heroes may still be busy."""
+        self._m.voice_rules.ON_SLEEP = lambda: setattr(self, "awake_until", 0)
+        self._set_mic("understanding...")
+        try:
+            heard, shown, took = self._understand(audio)
+            cmd = self._accept(heard, talk=True)
+            if cmd:
+                self.note(f"  (speech to text took {took:.1f}s)")
+                if shown:
+                    self.note(f"  You said: {shown}")
+                self._heard(cmd)
+        finally:
+            if self.ears:
+                self._set_mic(self._EAR_TEXT.get(self.ears.state, "listening - speak now"))
+
+    def _understand(self, audio):
+        """audio -> (English command, what you said in Roman letters or '', seconds). Tenglish is turned into English by strict rules."""
+        m, t0, shown = self._m, time.time(), ""
+        orig = m.telugu.hear(audio) if m.telugu.ENABLED else m.core.transcribe(audio)
+        heard = orig
+        if orig and m.tenglish.is_tenglish(orig):
+            shown = m.telugu.romanize(orig) if m.telugu.has_telugu(orig) else orig
+            heard = m.core.understand_tenglish(orig)
+        return heard, shown, time.time() - t0
+
+    def _accept(self, heard, talk):
+        """The command to run, or None (noise, chatter, or nobody was called in hands-free mode)."""
+        m, core = self._m, self._m.core
+        if not heard or heard.lower().strip(" .!?,") in m.voice_engine.NOISE_TEXT:
+            return None
+        cmd = core.parse_wake(heard)
+        if talk and re.fullmatch(r"\W*(?:beep\W*)+|\W*(?:you|thank you|thanks for watching|hmm|uh|um)\W*", heard, re.I):
+            return None  # background noise
+        if talk:  # hands-free: only act when called, or shortly after you were just talking to us
+            called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
+            from team.mishear import is_command, looks_like_request
+            if not (called or m.voice_rules.waiting() or time.time() < self.awake_until):
+                if is_command(heard):
+                    self.note(f"  (not called yet: say 'Hey Avengers' or a hero's name first. Heard: {heard[:60]})")
+                return None
+            if not (called or m.voice_rules.waiting() or is_command(heard) or looks_like_request(heard)
+                    or re.match(r"\W*(?:gather|assemble|yes|no|in the (?:morning|evening)|at night)\b", heard, re.I)):
+                self.note(f"  (ignored, not a command: {heard[:60]})")  # chatter never reaches the AI model
+                return None
+            self.awake_until = time.time() + AWAKE_SECONDS
+        return cmd or heard
+
+    def _heard(self, cmd):
+        core = self._m.core
+        if self.toggles["talk"] and core.STOP_ANY.search(cmd) and len(cmd.split()) <= 8:
+            self.toggles["talk"] = False
+            self._stop_ears()
+            self.note("Talk mode off (you said the stop phrase).")
+            return
+        if self.busy and self.ears:  # a hero is still working: this phrase runs right after him
+            self.waiting_heard.append(cmd)
+            self.note(f"  Heard (next in line): {cmd}")
+            return
+        self.note(f"  Heard: {cmd}")
+        if self.toggles["autorun"] or self.toggles["talk"]:
+            self.send(cmd, voice=True)
+        else:
+            self.prefill = {"id": self.prefill["id"] + 1, "text": cmd}
+            self.note("  Check the text, then press Enter to run it (or edit it first).")
+            self._bump()
+
+    def mic_button(self):
+        if self.ears:
+            self.note("  The mic is already open in Talk mode. Just speak.")
+            return {"ok": True}
+        if not self.ready or self.busy or self._mic_job:
+            return {"ok": False, "error": "busy"}  # one listener at a time
+        self._mic_job = True
+        self._submit_job(("mic",))
+        return {"ok": True}
+
+    def _do_mic(self):
+        core, talk = self._m.core, self.toggles["talk"]
+        stream = None
+        try:
+            stream, read_block = core._open_mic()
+            core._flush(stream)  # drop audio from while the agent was speaking
+            self._set_mic("loading speech model...")
+            core._load_whisper()
+            if self._noise is None:
+                self._noise = min(core._calibrate(read_block), 0.015)
+            try:
+                import winsound
+                if not talk:
+                    winsound.Beep(900, 120)
+            except Exception:
+                pass
+            self._set_mic("listening - speak now")
+            audio = core.record_utterance(read_block, wait_seconds=8, noise_level=self._noise)
+            if audio is None:
+                self.note("  Heard nothing. Try again, closer and a little louder.")
+                return
+            heard, shown, took = self._understand(audio)
+            heard = self._accept(heard, talk)
+            if not heard:
+                self.note("  Heard nothing clear. Try again.")
+                return
+            self.note(f"  (speech to text took {took:.1f}s)")
+            if shown:
+                self.note(f"  You said: {shown}")
+            self._heard(heard)
+        except Exception as e:
+            self.note(f"ERROR: {type(e).__name__}: {e}", "bad")
+        finally:
+            self._mic_job = False
+            if stream is not None:
+                try:
+                    stream.stop()
+                    stream.close()
+                except Exception:
+                    pass
+            self._set_mic("")
+
+    # ------------------------------------------------------------------ the one worker thread
+    def _submit_job(self, job):
+        self.jobs.put(job)
+        if job[0] != "panels":
+            self.busy = True
+            self._bump()
+
+    def _refresh_panels(self):
+        try:
+            tasks, mem = self._m.core.list_tasks(), self._m.core.recall()
+        except Exception:
+            tasks, mem = "", ""
+        self.tasks, self.memory = (tasks or "").strip(), (mem or "").strip()
+
+    def _worker(self):
+        core = self._m.core
+        while True:
+            job = self.jobs.get()
+            try:
+                kind = job[0]
+                if kind == "req":
+                    core.run_request(job[1], self.chat_log, self.forced)
+                elif kind == "plan":
+                    core.plan_request(job[1], self.chat_log)
+                elif kind == "organize":
+                    out = core.organize_preview(job[1])
+                    print(out)
+                    if "PREVIEW ONLY" in out:
+                        print(core.organize_apply(job[1]))
+                elif kind == "fn":
+                    job[1]()
+                elif kind == "mic":
+                    self._do_mic()
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+            finally:
+                if self.toggles["talk"]:  # the awake window starts when the heroes finish talking, not when you called them
+                    self.awake_until = time.time() + AWAKE_SECONDS
+                self._refresh_panels()
+                self._job_done()
+
+    def _job_done(self):
+        nxt = None
+        if self.jobs.empty():
+            self.busy = False
+            if self.waiting_heard:  # something you said while he was busy: run it now
+                nxt = self.waiting_heard.pop(0)
+        self._bump()
+        if nxt:
+            self._heard(nxt)
+
+    # ------------------------------------------------------------------ questions that block the agent
+    def _ask(self, kind, text, extra=None):
+        pid = uuid.uuid4().hex[:10]
+        box, ev = {}, threading.Event()
+        with self._lock:
+            self.prompts[pid] = {"id": pid, "kind": kind, "text": str(text)[:600], **(extra or {})}
+            self._answers[pid] = (ev, box)
+            self._bump()
+        return pid, ev, box
+
+    def _end_ask(self, pid):
+        with self._lock:
+            self.prompts.pop(pid, None)
+            self._answers.pop(pid, None)
+            self._bump()
+
+    def answer(self, pid, ok):
+        with self._lock:
+            ev_box = self._answers.get(pid)
+        if not ev_box:
+            return {"ok": False, "error": "no such question"}
+        ev, box = ev_box
+        box["ok"] = bool(ok)
+        ev.set()
+        return {"ok": True}
+
+    def _confirm_from_worker(self, message):
+        core = self._m.core
+        if core.VOICE_ON:
+            try:
+                core.say("CHAT", "I need your permission. Please check the screen.")
+            except Exception:
+                pass
+        self.note(f"[PERMISSION] {message}", "perm")
+        pid, ev, box = self._ask("confirm", message)
+        ev.wait(PROMPT_TIMEOUT)
+        ok = box.get("ok", False)  # no answer = denied
+        self._end_ask(pid)
+        self.note("  -> allowed" if ok else "  -> denied", "ok" if ok else "bad")
+        return ok
+
+    def _delete_ask(self, p):
+        """voice_rules asks (from any thread) whether to delete a file; the answer is reported back through the worker."""
+        self._delete_done()
+        pid, ev, box = self._ask("delete", f"Move this to the Recycle Bin?\n\n{p.get('path', '')}", {"path": str(p.get("path", ""))})
+
+        def waiter():
+            ev.wait(PROMPT_TIMEOUT)
+            ok = box.get("ok", False)
+            if pid in self.prompts:
+                self._end_ask(pid)
+                self._submit_job(("fn", lambda: print("  " + self._m.voice_rules.decide(p["id"], ok))))
+        threading.Thread(target=waiter, daemon=True).start()
+
+    def _delete_done(self):
+        with self._lock:
+            for pid in [k for k, v in self.prompts.items() if v["kind"] == "delete"]:
+                self.prompts.pop(pid, None)
+                ev_box = self._answers.pop(pid, None)
+                if ev_box:
+                    ev_box[1]["ok"] = False
+                    ev_box[0].set()
+            self._bump()
+
+    # ------------------------------------------------------------------ computer service + approvals
+    def _start_service(self):
+        """Start the computer service (if it is not already running) and send permission questions to the Approvals card."""
+        m = self._m
+        ok, _ = m.launcher.ensure_running()
+        if ok:
+            m.core.APPROVAL_PANEL = True
+            m.panel_logic.Watcher(self._on_approvals).start()
+            self.note("  Computer service ready. Permission requests appear in the Approvals card.")
+        else:
+            self.note("  Computer service could not start. Run start_computer_service.bat to see why. "
+                      "Commands and file writes are refused without it.", "bad")
+
+    def _on_approvals(self, snap):
+        pl = self._m.panel_logic
+        fresh = pl.new_pending(self._seen, snap)
+        pend = [{"id": p["id"], "title": str(p.get("description", p.get("action", "?")))[:300], "warn": "; ".join(p.get("tags") or []),
+                 "affects": ", ".join((p.get("affected") or [])[:5]), "agent": p.get("agent") or "agent", "age": p.get("age", 0)}
+                for p in snap.get("pending", [])]
+        run = [{"id": r["id"], "text": pl.fmt_running(r)} for r in snap.get("running", [])]
+        with self._lock:
+            self.approvals = {"online": bool(snap.get("online")), "stopped": bool(snap.get("stopped")), "pending": pend, "running": run}
+            self._bump()
+        for p in fresh:
+            self._seen.add(p["id"])
+            self.note(f"[PERMISSION] {p.get('description', '')}", "perm")
+            if self._m.core.VOICE_ON:
+                threading.Thread(target=lambda: self._m.core.say("CHAT", "I need your permission. Please check the screen."), daemon=True).start()
+
+    @staticmethod
+    def _bg(fn, *a):
+        def run():
+            try:
+                fn(*a)
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+    def decide(self, rid, approve):
+        if not self.ready:
+            return {"ok": False, "error": "not ready"}
+        c = self._m.client
+        self._bg(c.approve, str(rid), BY, False) if approve else self._bg(c.reject, str(rid), BY)
+        return {"ok": True}
+
+    def cancel(self, rid):
+        if not self.ready:
+            return {"ok": False, "error": "not ready"}
+        self._bg(self._m.client.cancel, str(rid), BY)
+        return {"ok": True}
+
+    def stop_toggle(self):
+        if not self.ready:
+            return {"ok": False, "error": "not ready"}
+        if self.approvals and self.approvals["stopped"]:
+            self._bg(self._m.client.resume)
+        else:
+            self._bg(self._m.client.stop)
+            self.note("EMERGENCY STOP pressed: running commands killed, pending requests dropped, all actions refused until you press RESUME.", "bad")
+        return {"ok": True}
+
+    def audit(self):
+        if not self.ready:
+            return {"ok": False, "rows": [], "error": "not ready"}
+        try:
+            rows = self._m.client.audit(200)
+            return {"ok": True, "rows": [self._m.panel_logic.fmt_audit(r) for r in reversed(rows)]}
+        except Exception as e:
+            return {"ok": False, "rows": [], "error": f"Cannot read the audit log: {e}"}
+
+    def _ollama_watch(self):
+        core = self._m.core
+        while True:
+            try:
+                import requests
+                names = [x["name"] for x in requests.get(core.OLLAMA_BASE + "/api/tags", timeout=4).json().get("models", [])]
+                ok = core.MODEL in names or f"{core.MODEL}:latest" in names
+                new = {"ok": ok, "text": "online" if ok else f"model {core.MODEL} missing"}
+            except Exception:
+                new = {"ok": False, "text": "offline - run: ollama serve"}
+            if new != self.ollama:
+                self.ollama = new
+                self._bump()
+            time.sleep(15)
+
+    # ------------------------------------------------------------------ what the panel polls
+    def snapshot(self, since=0):
+        """Only what changed since `since` (a seq the panel already applied): cheap to poll several times a second."""
+        with self._lock:
+            if since and since == self.seq:
+                return {"seq": self.seq, "unchanged": True}
+            rows = [r for r in self.console if r["v"] > since]
+            return {"seq": self.seq, "epoch": self.epoch, "first": self.console[0]["id"] if self.console else self._next, "console": rows,
+                    "tail": self._tail, "ready": self.ready, "init_error": self.init_error, "version": self.version, "model": self.model,
+                    "busy": self.busy, "forced": self.forced, "plan": self.plan_text, "tasks": self.tasks, "memory": self.memory,
+                    "ollama": self.ollama, "approvals": self.approvals, "toggles": dict(self.toggles), "mic": self.mic,
+                    "prompts": list(self.prompts.values()), "prefill": self.prefill}

@@ -9,7 +9,7 @@ export function createQuality(renderer, scene, onText = () => {}) {
   const q0 = parseInt(new URLSearchParams(location.search).get('q'), 10);
   let level = Number.isInteger(q0) ? Math.max(0, Math.min(LEVELS.length - 1, q0)) : 0, frames = 0, sum = 0, cool = 0, fps = 0;
   const apply = () => {
-    const L = LEVELS[level]; renderer.setPixelRatio(Math.min(devicePixelRatio, L.pr)); renderer.setSize(innerWidth, innerHeight);
+    const L = LEVELS[level]; renderer.setPixelRatio(Math.min(devicePixelRatio, L.pr)); renderer.setSize(innerWidth - (document.getElementById("panel")?.offsetWidth || 0), innerHeight);
     lights.forEach((l) => { l.castShadow = L.shadows; }); renderer.shadowMap.enabled = L.shadows;
     scene.traverse((o) => { if (o.material) [].concat(o.material).forEach((m) => { m.needsUpdate = true; }); });
     cool = 3; onText(`${L.name} QUALITY  ${fps ? fps + ' FPS' : ''}  (Q to change, H hides this)`);

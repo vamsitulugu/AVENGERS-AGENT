@@ -1,13 +1,13 @@
 # AVENGERS LAB (Phase 1 + live status)
 
-Run: `start_avengers_lab.bat` or `python avengers_lab.py` (standard library only). Or press **3D Lab** in `avengers_gui.py`.
+Run: `start_avengers_lab.bat` or `python avengers_lab.py` (standard library only). The control panel on the right runs the agents.
 
 ## What you see
 Hall with ceiling truss, columns, wall displays, 12 server racks, research consoles and the central command platform.
 The five characters stand in the middle of the platform in an equally spaced lineup, all facing the viewer, each with a live glass screen behind and above them.
 
 ## Live status (new)
-`avengers_gui.py` forwards the same events it already uses for its agent cards (`lab_bridge.send`) to the lab server,
+`lab_backend.py` runs the agents inside the lab server and updates the characters.
 which exposes them at `GET /api/state`. The lab polls that every 0.6 s and shows:
 * a live glass screen behind each character (name, status, current tool, plan step, own log),
 * a glowing pad and a core ring on the command platform in the active agent's colour, plus a tinted hologram,

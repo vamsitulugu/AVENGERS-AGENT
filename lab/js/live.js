@@ -39,9 +39,9 @@ export function createLive({ lab, command }) {
   const holoMesh = command.userData.holo.children[0]; holoMesh.material = holoMesh.material.clone();
 
   const hud = document.createElement('div');
-  hud.style.cssText = 'position:fixed;right:14px;top:12px;width:300px;font:11px Consolas,monospace;color:#9fb4c4;background:rgba(5,9,14,.82);border:1px solid #1d2a36;padding:8px 10px;letter-spacing:.05em;pointer-events:none';
+  hud.style.cssText = 'position:fixed;left:14px;top:12px;width:300px;font:11px Consolas,monospace;color:#9fb4c4;background:rgba(5,9,14,.82);border:1px solid #1d2a36;padding:8px 10px;letter-spacing:.05em;pointer-events:none';
   hud.innerHTML = '<div id="h-t" style="font-size:13px;color:#2fd6ff"></div><div id="h-s"></div><div id="h-bar" style="height:3px;background:#12202a;margin:6px 0"><div id="h-fill" style="height:3px;width:0;background:#2fd6ff"></div></div><div id="h-p"></div><pre id="h-l" style="margin:6px 0 0;white-space:pre-wrap;color:#5d7486;font:inherit"></pre><div id="h-q" style="margin-top:4px;color:#3f5565"></div>';
-  document.body.appendChild(hud); const $ = (i) => hud.querySelector('#' + i);
+  hud.style.display = 'none'; document.body.appendChild(hud);   const $ = (i) => hud.querySelector('#' + i);  // the control panel replaces this box (H shows it)
   addEventListener('keydown', (e) => { if (e.key === 'h' || e.key === 'H') hud.style.display = hud.style.display === 'none' ? '' : 'none'; });
 
   const render = () => {

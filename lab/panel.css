@@ -1,0 +1,14 @@
+#panel{position:fixed;top:0;right:0;bottom:0;width:clamp(420px,44vw,820px);box-sizing:border-box;padding:16px;display:flex;flex-direction:column;gap:10px;background:#000;border-left:1px solid #1c2733;color:#d5e2ec;font:14px 'Segoe UI',sans-serif;z-index:2}
+#panel .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#panel button{background:#0b0f14;color:#c3d3df;border:1px solid #25323f;border-radius:6px;padding:6px 11px;font:inherit;cursor:pointer}
+#panel button:hover,#panel button:focus-visible{border-color:#2fd6ff}
+#panel button.on{background:#2fd6ff;border-color:#2fd6ff;color:#000}
+#panel button.danger{border-color:#f85149;color:#ff8b85;margin-left:auto}
+#panel h1{font:600 20px Bahnschrift,'Segoe UI',sans-serif;margin:0}
+#status,#plan{color:#7d93a5;font-size:12px}
+#asks{max-height:35%;overflow:auto}
+.ask{border:1px solid #e3b341;border-radius:8px;padding:10px;margin-bottom:6px;white-space:pre-wrap}
+#log{flex:1;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid #1c2733;padding-top:8px}
+.m{margin:3px 0;color:#8ea2b3}.m.you{margin-left:18%;background:#102635;color:#fff;border-radius:8px;padding:8px 10px}
+.m.agent{color:#fff;border-left:3px solid var(--c,#2fd6ff);padding:4px 10px}.m.ok{color:#56d364}.m.bad{color:#ff7b72}.m.perm,.m.plan{color:#e3b341}
+#panel input{flex:1;background:#0b0f14;color:#fff;border:1px solid #25323f;border-radius:6px;padding:11px;font:inherit}

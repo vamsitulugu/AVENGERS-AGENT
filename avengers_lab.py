@@ -16,6 +16,7 @@ import threading
 import urllib.parse
 import webbrowser
 
+from lab_backend import Backend
 from lab_bridge import LabState
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab")
@@ -25,6 +26,13 @@ PORT = int(os.environ.get("AVENGERS_LAB_PORT", "8765"))
 
 
 STATE = LabState()
+BACKEND = Backend(STATE)
+ACTIONS = {
+    "send": lambda d: BACKEND.send(d.get("text")), "force": lambda d: BACKEND.force(d.get("agent")),
+    "toggle": lambda d: BACKEND.toggle(d.get("name"), d.get("on")), "mic": lambda d: BACKEND.mic_button(),
+    "answer": lambda d: BACKEND.answer(d.get("id"), d.get("ok") is True), "decide": lambda d: BACKEND.decide(d.get("id"), d.get("ok") is True),
+    "cancel": lambda d: BACKEND.cancel(d.get("id")), "stop": lambda d: BACKEND.stop_toggle(), "clear": lambda d: BACKEND.clear() or {"ok": True},
+}
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
 
@@ -62,9 +70,33 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if self.headers.get("Host") not in HOSTS:  # blocks DNS-rebinding style reads
                 return self._reply(403)
             return self._reply(200, json.dumps(STATE.snapshot()).encode())
+        url = urllib.parse.urlsplit(self.path)
+        if url.path in ("/api/panel", "/api/audit"):
+            if self.headers.get("Host") not in HOSTS:
+                return self._reply(403)
+            since = urllib.parse.parse_qs(url.query).get("since", ["0"])[0]
+            data = BACKEND.audit() if url.path == "/api/audit" else BACKEND.snapshot(int(since) if since.isdigit() else 0)
+            return self._reply(200, json.dumps(data).encode())
         super().do_GET()
 
+    def _action(self, name):
+        # These run commands, so only our own page may call them: our Host, our Origin, JSON body.
+        host = self.headers.get("Host")
+        if name not in ACTIONS or host not in HOSTS or self.headers.get("Origin") != f"http://{host}" \
+                or self.headers.get("Content-Type") != "application/json":
+            return self._reply(403)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= 16384:
+                return self._reply(400)
+            out = ACTIONS[name](json.loads(self.rfile.read(n)))
+        except Exception as e:
+            out = {"ok": False, "error": str(e)}
+        self._reply(200, json.dumps(out).encode())
+
     def do_POST(self):
+        if self.path.startswith("/api/do/"):
+            return self._action(self.path[len("/api/do/"):])
         # Only the local desktop window may report events: loopback client, our own Host, and no browser Origin.
         if self.path != "/api/event" or self.client_address[0] != "127.0.0.1" or self.headers.get("Host") not in HOSTS \
                 or self.headers.get("Origin"):
@@ -90,7 +122,8 @@ def open_window(url):
 
 
 def main():
-    socketserver.TCPServer.allow_reuse_address = True
+    # On Windows, address reuse lets a SECOND lab share the port, so two agents listen and talk at once.
+    socketserver.TCPServer.allow_reuse_address = os.name != "nt"
     try:
         srv = socketserver.ThreadingTCPServer(("127.0.0.1", PORT), Handler)
     except OSError:  # already running: just open another window on it
@@ -99,11 +132,14 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{PORT}/"
     print(f"AVENGERS LAB at {url}  (Ctrl+C to stop)")
+    BACKEND.start()
     open_window(url)
     try:
         threading.Event().wait()
     except KeyboardInterrupt:
         pass
+    finally:
+        BACKEND.stop()
 
 
 if __name__ == "__main__":

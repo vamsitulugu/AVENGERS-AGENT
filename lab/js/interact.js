@@ -7,8 +7,8 @@ export function addCharacterViews(command, heights) {
   command.updateMatrixWorld(true); const p = new THREE.Vector3(), q = new THREE.Quaternion(), f = new THREE.Vector3(), r = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
   for (const id of IDS) {
     const a = command.userData.anchors[id]; a.getWorldPosition(p); command.getWorldPosition(f); f.set(p.x - f.x, 0, p.z - f.z).normalize(); r.crossVectors(up, f);  // f = outwards from the centre of the ring (camera stands out there), r = sideways
-    const H = heights[id] || 3.2, d = 6.2 + H * 0.9;  // taller characters get a bit more distance so they and their screen both fit
-    VIEWS['st_' + id] = [[p.x + f.x * d - r.x * 1, p.y + 0.8 + H * 0.85, p.z + f.z * d - r.z * 1], [p.x - f.x * 0.8, p.y + 0.55 * H + 1, p.z - f.z * 0.8]];
+    const H = heights[id] || 3.2, d = H * 0.98, side = H * 0.42;  // hero shot: thighs up, three-quarter angle, room behind
+    VIEWS['st_' + id] = [[p.x + f.x * d - r.x * side, p.y + H * 0.8, p.z + f.z * d - r.z * side], [p.x, p.y + H * 0.66, p.z]];
   }
   VIEWS.team = [[0, 9, 15], [0, 2.8, -2]];  // whole ring
 }
