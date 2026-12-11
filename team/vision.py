@@ -111,9 +111,55 @@ def grab(count=1, gap=0.35):
 
 _NETS = {}
 
+# live picture for the lab hologram: kept in memory only, never written to disk
+VIEW = {"phase": "", "text": "", "jpg": "", "box": None, "progress": 0.0, "until": 0.0}
 
-def embed(core, frame):
-    """Largest face in the frame -> 128-number embedding, or None."""
+
+def show(phase, text, progress=0.0, hold=20.0, **kw):
+    VIEW.update(phase=phase, text=text, progress=progress, until=time.time() + hold, **kw)
+
+
+def snapshot():
+    if time.time() > VIEW["until"]:
+        VIEW.update(phase="", text="", jpg="", box=None)
+    return {k: VIEW[k] for k in ("phase", "text", "jpg", "box", "progress")}
+
+
+def capture(core, need, seconds, phase, text, accept=lambda e: True, gap=0.0, min_time=2.5):
+    """Live camera loop: preview each frame, collect up to `need` accepted face embeddings, then release the camera."""
+    cv2 = _cv2()
+    show(phase, "Starting camera", jpg="", box=None)
+    cap = cv2.VideoCapture(CAMERA, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(CAMERA)
+    got, seen, last = [], 0, 0.0
+    try:
+        if not cap.isOpened():
+            raise RuntimeError("I cannot open the camera. Close other apps that use it and check Windows camera privacy settings.")
+        for _ in range(8):
+            cap.read()
+        start = time.time()
+        while time.time() - start < seconds and (len(got) < need or time.time() - start < min_time):
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                time.sleep(0.05)
+                continue
+            emb, face = detect(core, frame)
+            if emb is not None:
+                seen += 1
+                if len(got) < need and time.time() - last >= gap and accept(emb):
+                    got.append(emb)
+                    last = time.time()
+            h, w = frame.shape[:2]
+            small = cv2.flip(cv2.resize(frame, (320, int(320 * h / w))), 1)   # mirrored, like a selfie
+            box = None if face is None else [1 - float(face[0] + face[2]) / w, float(face[1]) / h, float(face[2]) / w, float(face[3]) / h]
+            show(phase, text if face is not None else "Look at the camera", len(got) / need,
+                 jpg=base64.b64encode(cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes()).decode(), box=box)
+        return got, seen
+    finally:
+        cap.release()
+
+
+def detect(core, frame):
+    """Largest face in the frame -> (128-number embedding, face box), or (None, None)."""
     cv2 = _cv2()
     if "det" not in _NETS:
         det_p, rec_p = ensure_models(core)
@@ -123,10 +169,10 @@ def embed(core, frame):
     _NETS["det"].setInputSize((w, h))
     _, faces = _NETS["det"].detect(frame)
     if faces is None or len(faces) == 0:
-        return None
+        return None, None
     face = max(faces, key=lambda f: f[2] * f[3])
     aligned = _NETS["rec"].alignCrop(frame, face)
-    return _NETS["rec"].feature(aligned).ravel().tolist()
+    return _NETS["rec"].feature(aligned).ravel().tolist(), face
 
 
 # ------------------------------------------------------------------ the tools
@@ -138,17 +184,28 @@ def make_tools(core):
         db = load_faces(core)
         if not db:
             return "I do not know your face yet. Say: enroll my face"
+        names = []
+
+        def mine(emb):
+            who = best_match(emb, db)[0]
+            if who:
+                names.append(who)
+            return bool(who)
+
         try:
-            frames = grab(3)
-            embs = [e for e in (embed(core, f) for f in frames) if e]
+            got, seen = capture(core, 3, 8.0, "scan", "Scanning", accept=mine)
         except RuntimeError as e:
+            show("fail", "Camera error", hold=4)
             return f"ERROR: {e}"
-        if not embs:
+        if not seen:
+            show("fail", "No face found", hold=4)
             return "I cannot see a face. Look at the camera in good light and try again."
-        name, score = max((best_match(e, db) for e in embs), key=lambda r: r[1])
-        core.log(f"[vision] face scan -> {name or 'unknown'} ({score:.2f})")
+        name = max(set(names), key=names.count) if len(got) >= 3 else None   # 3 matching frames needed
+        core.log(f"[vision] face scan -> {name or 'unknown'} ({len(got)}/3 frames)")
         if not name:
+            show("fail", "Access denied", hold=4)
             return "I do not recognise you, so I stay locked. (Say 'enroll my face' if you are the boss.)"
+        show("ok", "Welcome, " + name, 1.0, hold=4)
         STATE.update(user=name, when=time.time())
         return GREETING
 
@@ -158,11 +215,14 @@ def make_tools(core):
                             "The camera will take 5 quick snapshots."):
             return "DENIED: face not saved."
         try:
-            embs = [e for e in (embed(core, f) for f in grab(ENROLL_SAMPLES, gap=0.5)) if e]
+            embs = capture(core, ENROLL_SAMPLES, 12.0, "enroll", "Saving your face", gap=0.5)[0]
         except RuntimeError as e:
+            show("fail", "Camera error", hold=4)
             return f"ERROR: {e}"
         if len(embs) < 3:
+            show("fail", "Not saved", hold=4)
             return "ERROR: I saw your face in too few snapshots. Face the camera in good light and try again."
+        show("ok", "Face saved", 1.0, hold=4)
         db = load_faces(core)
         db[name] = embs
         save_faces(core, db)

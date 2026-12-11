@@ -12,6 +12,7 @@ import { createLive } from './live.js?v=15';
 import { createAvatars, HEIGHTS } from './avatars.js?v=13';
 import { createDirector } from './director.js';
 import { createQuality } from './quality.js?v=14';
+import { createFaceScan } from './facescan.js';
 import { createPanel } from './panel.js?v=12';
 import { AGENT_META, IDS, stationView } from './livestate.js';
 try {
@@ -63,13 +64,14 @@ try {
   addEventListener('keydown', (e) => { if (e.key === 'D' && e.shiftKey && !e.ctrlKey && performance.now() - demoAt > 1000) { demoAt = performance.now(); window.AvengersLab.demo(); } });
   const boards = createBoards({ lab, live }), interact = createInteract({ canvas: renderer.domElement, view, command });
   const quality = createQuality(renderer, scene, live.setQualityText); window.AvengersLab.quality = quality;
-  document.querySelectorAll('#bar button').forEach((b) => b.onclick = () => view.go(b.dataset.v === 'reset' ? 'wide' : b.dataset.v));
+  document.querySelectorAll('#bar button[data-v]').forEach((b) => b.onclick = () => view.go(b.dataset.v === 'reset' ? 'wide' : b.dataset.v));
   addEventListener('keydown', (e) => { const k = { 1: 'wide', 2: 'command', 3: 'racks', 4: 'west', t: 'team', Home: 'wide', r: 'wide', ...STATION_KEYS }[e.key]; if (k) view.go(k); });
   const stage = () => Math.max(320, innerWidth - document.getElementById('panel').offsetWidth);
   const resize = () => { view.cam.aspect = stage() / innerHeight; view.cam.updateProjectionMatrix(); renderer.setSize(stage(), innerHeight); };
   addEventListener('resize', resize); resize();
   createPanel((id) => view.go('st_' + id, 1.4), IDS, AGENT_META);
   const hero = IDS.find((i) => AGENT_META[i].label === 'IRON_MAN'); view.set('st_' + hero);
+  const faceScan = createFaceScan({ avatars, view });
   const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => { const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime; updateScreens(dt, t); updateRacks(dt); updateCommand(command, t); live.update(t); avatars.update(dt, t); boards.update(dt, t); interact.update(dt); quality.frame(dt); view.update(); renderer.render(scene, view.cam); });
+  renderer.setAnimationLoop(() => { const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime; updateScreens(dt, t); updateRacks(dt); updateCommand(command, t); live.update(t); avatars.update(dt, t); faceScan.update(t); boards.update(dt, t); interact.update(dt); quality.frame(dt); view.update(); renderer.render(scene, view.cam); });
 } catch (e) { const el = document.getElementById('err'); el.style.display = 'flex'; el.textContent = 'AVENGERS LAB could not start: ' + e.message; console.error(e); }

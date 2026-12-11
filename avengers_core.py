@@ -1964,6 +1964,12 @@ def run_request(text, chat_log, forced=None):
                 emit("idle")
                 return
     try:
+        if forced:   # face / camera commands work even when a hero is forced
+            from team.vision import vision_fast
+            vf = vision_fast(POLITE.sub("", text.strip()))
+            if vf:
+                run_fast(vf, text, chat_log)
+                return
         if not forced:
             vr = voice_rules.handle(text)
             if vr:

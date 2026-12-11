@@ -11,10 +11,10 @@ class TestVision(unittest.TestCase):
         self._d = tempfile.TemporaryDirectory(); self._old = core.DATA_DIR; core.DATA_DIR = Path(self._d.name)
         self._conf = core.CONFIRM_HOOK; self.asked = []
         core.CONFIRM_HOOK = lambda m: (self.asked.append(m), True)[1]
-        self._grab, self._embed = v.grab, v.embed
+        self._grab, self._capture = v.grab, v.capture
         v.STATE.update(user=None, when=0.0)
     def tearDown(self):
-        v.grab, v.embed = self._grab, self._embed
+        v.grab, v.capture = self._grab, self._capture
         core.CONFIRM_HOOK = self._conf; core.DATA_DIR = self._old; self._d.cleanup()
 
     def tools(self):
@@ -30,21 +30,24 @@ class TestVision(unittest.TestCase):
     def test_enroll_scan_forget(self):
         scan, enroll, forget, _ = self.tools()
         me, other = np.random.RandomState(3).randn(128), np.random.RandomState(4).randn(128)
-        v.grab = lambda n=1, gap=0.3: [object()] * n
-        v.embed = lambda c, f: (me + np.random.randn(128) * 0.05).tolist()
+        def cam(c, need, secs, phase, text, accept=lambda e: True, **kw):
+            e = [self.face()] if self.face() is None else [self.face() for _ in range(need)]
+            return [x for x in e if x is not None and accept(x)], sum(x is not None for x in e)
+        v.capture = cam
+        self.face = lambda: (me + np.random.randn(128) * 0.05).tolist()
         self.assertIn("do not know your face", scan(via_rule="1"))            # nothing enrolled yet
         self.assertIn("saved your face", enroll("boss")); self.assertEqual(len(self.asked), 1)
         self.assertEqual(scan(via_rule="1"), v.GREETING); self.assertEqual(v.STATE["user"], "boss")
-        v.embed = lambda c, f: other.tolist()
+        self.face = lambda: other.tolist()
         self.assertIn("do not recognise", scan(via_rule="1"))                  # a stranger is NOT greeted
-        v.embed = lambda c, f: None
+        self.face = lambda: None
         self.assertIn("cannot see a face", scan(via_rule="1"))
         self.assertNotIn("photo", (core.DATA_DIR / "faces.json").read_text())   # numbers only
         self.assertIn("Deleted", forget()); self.assertEqual(v.load_faces(core), {})
 
     def test_permissions(self):
         scan, enroll, forget, look = self.tools()
-        v.grab = lambda n=1, gap=0.3: (_ for _ in ()).throw(AssertionError("camera must not open"))
+        v.grab = v.capture = lambda *a, **k: (_ for _ in ()).throw(AssertionError("camera must not open"))
         core.CONFIRM_HOOK = lambda m: False
         self.assertTrue(enroll("boss").startswith("DENIED"))
         self.assertTrue(forget().startswith("DENIED"))
@@ -53,8 +56,8 @@ class TestVision(unittest.TestCase):
 
     def test_camera_errors_are_clean(self):
         scan, enroll, _, look = self.tools()
-        def boom(n=1, gap=0.3): raise RuntimeError("I cannot open the camera.")
-        v.grab = boom
+        def boom(*a, **k): raise RuntimeError("I cannot open the camera.")
+        v.grab = v.capture = boom
         self.assertTrue(enroll("boss").startswith("ERROR")); self.assertTrue(look(via_rule="1").startswith("ERROR"))
 
     def test_fast_rules(self):

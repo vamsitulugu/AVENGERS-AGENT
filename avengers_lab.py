@@ -71,6 +71,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._reply(403)
             return self._reply(200, json.dumps(STATE.snapshot()).encode())
         url = urllib.parse.urlsplit(self.path)
+        if url.path == "/api/face":
+            if self.headers.get("Host") not in HOSTS:
+                return self._reply(403)
+            from team import vision
+            return self._reply(200, json.dumps(vision.snapshot()).encode())
         if url.path in ("/api/panel", "/api/audit"):
             if self.headers.get("Host") not in HOSTS:
                 return self._reply(403)

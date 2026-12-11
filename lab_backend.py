@@ -314,6 +314,8 @@ class Backend:
                 self._submit_job(("plan", goal))
             else:
                 self.note("  Usage: /plan research the latest python version, then add a note about it")
+        elif low in ("/face", "/look"):
+            self._submit_job(("req", "scan my face" if low == "/face" else "what do you see"))
         elif low.startswith("/"):
             self.note("  Unknown command. Type /help.")
         elif core.looks_like_shell(text):
