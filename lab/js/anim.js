@@ -118,12 +118,10 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
 
   // ---- holographic keyboard (floats under the wrists, keys light up when pressed)
   const kb = new THREE.Group(); kb.visible = false;   // never added to the scene: the hands use the lab's real keyboard (command.js)
-  // The touch screen stands exactly one comfortable arm's reach from the shoulders, worked out from THIS model's own arm length and shoulder height,
-  // so every hero (small or Hulk-sized) touches it with the elbows only slightly bent: never folded up, never pushing through the glass.
-  const REACH = LAYOUT.REACH ?? 0.97, HANDL = 0.22, reachD = REACH * La, dyc = 0.66 * H - mid.dot(U), dxc = 0.1 * H;
-  const maxD = (LAYOUT.MAX_SCREEN_R ?? 99) - (6.6 - (LAYOUT.GAP ?? 0));   // keep clear of the glass panels on the desk
-  const Df = Math.min(maxD, mid.dot(F) + Math.sqrt(Math.max(0.04 * La * La, reachD * reachD - dyc * dyc - dxc * dxc)) + HANDL * La);
-  const K = at(0, 0.66 * H, Df), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
+  // The touch screen stands at a FIXED place on the desk (SCREEN_R in layout.js), whatever the hero's size or arm length: it does not depend on the character.
+  // The hands simply reach towards it as far as the arms go.
+  const Df = (LAYOUT.SCREEN_R ?? 7.7) - (6.6 - (LAYOUT.GAP ?? 0)), HANDL = 0.22;
+  const K = at(0, 0.7 * H, Df), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
   kb.position.copy(K); kb.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(Lf, U, F));
   const glowMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(Wk * 1.08, Dk * 1.25), glowMat(0x2fd6ff, 0.16)); plate.rotation.x = -Math.PI / 2; plate.position.y = -0.012 * La; kb.add(plate);
@@ -169,6 +167,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
   const ripples = { L: new THREE.Mesh(new THREE.RingGeometry(0.5, 0.62, 32), glowMat(0xdfffff, 0)), R: new THREE.Mesh(new THREE.RingGeometry(0.5, 0.62, 32), glowMat(0xdfffff, 0)) };   // a ring flashes where a finger touches
   for (const s of ['L', 'R']) { ripples[s].userData.a = 0; ripples[s].visible = false; ripples[s].position.z = -0.004; screen.add(ripples[s]); }
   pivot.add(screen);
+  const scrOff = at(0, 0.02 * H, 0), scrTmp = V();   // once the screen is set free in the scene (avatars.js) it stands still; the hands then follow it
 
   // ---- fallback: glowing hands made of boxes
   const holo = {};
@@ -305,6 +304,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
   // ---- per-frame
   const tmpT = V();
   function update(dt, t, level) {
+    if (screen.parent !== pivot) { pivot.updateWorldMatrix(true, false); screen.updateWorldMatrix(true, false); scrTmp.setFromMatrixPosition(screen.matrixWorld); pivot.worldToLocal(scrTmp); K.copy(scrTmp).sub(scrOff); }
     const now = performance.now() / 1000;
     if (st.mode !== 'idle' && now > st.until && !(st.mode === 'type' && level === 2) && !(st.mode === 'think' && level === 1)) st.mode = 'idle';
     let m = st.mode; if (m === 'idle') { m = level === 2 ? 'type' : level === 1 ? 'think' : 'idle'; }

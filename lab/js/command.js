@@ -9,7 +9,7 @@ export const CORE_POS = new THREE.Vector3(0, 0, -2);
 export const TEAM = {
   radius: 6.6 - GAP,     // radius of the circle the characters stand on (platform rings are at 3.6 / 6.2 / 8.6). Originally 5.0; raise to stand closer to the desk, lower to stand further back
   face: 'out',     // 'out' = everyone faces away from the centre (faces visible from outside); 'in' = everyone faces the centre
-  deskIn: 7.4,     // inner radius of the round desk (its outer edge sits on the platform's outer blue ring, r = 8.6)
+  deskIn: 6.5,     // inner radius of the round desk (its outer edge sits on the platform's outer blue ring, r = 8.6)
   deskOut: 8.6,    // outer radius of the round desk
   deskTop: 1.4,    // height of the desk top above the platform
   panelUp: 2.55,   // height of each glass screen's centre above the platform (it stands on the desk)

@@ -116,7 +116,7 @@ export function createAvatars({ renderer, lab, command, live, director }) {
         command.updateMatrixWorld(true); pivot.updateMatrixWorld(true);
         const bot = new THREE.Vector3(0, -anim.screenH / 2, 0).applyMatrix4(anim.screen.matrixWorld); command.worldToLocal(bot);
         const r = Math.hypot(bot.x, bot.z), onDesk = r > DESK.inner + 0.15 && r < DESK.outer - 0.15, y0 = onDesk ? DESK.top : DESK.floor, top = bot.y - 0.02;
-        if (top - y0 > 0.12) {
+        if (top - y0 > 0.04) {
           const metal = new THREE.MeshStandardMaterial({ color: 0x0a1016, metalness: 0.6, roughness: 0.4 }), glow = new THREE.MeshBasicMaterial({ color: 0x4fdcff, toneMapped: false }), st = new THREE.Group(), len = top - y0;
           const base = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.07, 32), metal); base.position.y = 0.035;
           const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.014, 6, 48), glow); ringB.rotation.x = Math.PI / 2; ringB.position.y = 0.075;
@@ -127,6 +127,7 @@ export function createAvatars({ renderer, lab, command, live, director }) {
           st.add(base, ringB, col, strip, collar, ringT); st.traverse((o) => { if (o.isMesh) o.castShadow = true; });
           st.position.set(bot.x, y0, bot.z); st.rotation.y = Math.atan2(bot.x, bot.z); command.add(st);
         }
+        command.attach(anim.screen);   // the touch screen is no longer tied to the hero: it stands on its rod in the scene and does not sway with him
       } catch (e) { console.warn(`[avatar ${id}] screen stand off:`, e); }
     }
     try { perf = createPerformer({ id, root, pivot, holder, H, color: col.getHex(), getCamera: () => window.AvengersLab && window.AvengersLab.camera }); }
