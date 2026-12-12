@@ -75,8 +75,9 @@ export function createPanel(focus, IDS, META) {
   const scene = el('div', { className: 'scene', innerHTML: `<svg viewBox="-510 0 1920 130" preserveAspectRatio="xMidYMid meet"><g stroke="#2f8cff" fill="none">
     ${lines(15, (i) => `<path d="M450 66L${i * 150 - 600} 130" opacity=".35"/>`)}${lines(14, (i) => `<rect x="${i < 7 ? i * 48 + 20 : i * 48 + 210}" y="${28 + (i % 3) * 9}" width="34" height="${30 + (i % 2) * 14}" fill="#0b3a80" opacity=".45"/>`)}
     <ellipse cx="450" cy="4" rx="230" ry="20" opacity=".6"/><ellipse cx="450" cy="120" rx="130" ry="14" stroke-width="3"/>
-    <circle cx="450" cy="60" r="52" fill="#0a4fc0" fill-opacity=".55" stroke="#8fd0ff" stroke-width="2"/>
-    ${lines(4, (i) => `<ellipse cx="450" cy="60" rx="${i * 13 + 6}" ry="52" stroke="#8fd0ff" opacity=".6"/><ellipse cx="450" cy="${24 + i * 24}" rx="${i % 3 ? 50 : 38}" ry="6" stroke="#8fd0ff" opacity=".6"/>`)}</g><path fill="#9fe0ff" opacity=".75" d="M418 34l14-12 16 3-3 10-11 3-4 12-9-5zM436 62l12 4 6 11-8 20-6-12zM458 28l20 5 12 14-10 8-8-9-9 3-7-10zM466 62l14-2 9 9-9 20-8-12z"/></svg>` });
+    </g><g id="globe" stroke="#8fd0ff" fill="none"><clipPath id="globeClip"><circle cx="450" cy="60" r="51"/></clipPath><circle cx="450" cy="60" r="52" fill="#0a4fc0" fill-opacity=".55" stroke-width="2"/>
+    <g clip-path="url(#globeClip)"><g class="land" fill="#9fe0ff" stroke="none" opacity=".75"><path transform="translate(-110 0)" d="M418 34l14-12 16 3-3 10-11 3-4 12-9-5zM436 62l12 4 6 11-8 20-6-12zM458 28l20 5 12 14-10 8-8-9-9 3-7-10zM466 62l14-2 9 9-9 20-8-12z"/><path transform="translate(0 0)" d="M418 34l14-12 16 3-3 10-11 3-4 12-9-5zM436 62l12 4 6 11-8 20-6-12zM458 28l20 5 12 14-10 8-8-9-9 3-7-10zM466 62l14-2 9 9-9 20-8-12z"/></g></g>
+    ${lines(4, (i) => `<ellipse class="meridian" cx="450" cy="60" rx="${i * 13 + 6}" ry="52" opacity=".6"/><ellipse cx="450" cy="${24 + i * 24}" rx="${i % 3 ? 50 : 38}" ry="6" opacity=".6"/>`)}</g></svg>` });
   const mic = btn('', () => post('mic'), 'round mic'), go = btn('', send, 'primary'); mic.append(icon('Talk mode')); go.append(icon('Send'), 'Send');
   const header = el('header', {}, scene, el('img', { className: 'brand', src: 'banner.png?v=1', alt: 'Avengers Agent' }),
     el('div', { className: 'name' }),

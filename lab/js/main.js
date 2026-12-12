@@ -13,7 +13,8 @@ import { createAvatars, HEIGHTS } from './avatars.js?v=13';
 import { createDirector } from './director.js';
 import { createQuality } from './quality.js?v=14';
 import { createFaceScan } from './facescan.js?v=2';
-import { createPanel } from './panel.js?v=12';
+import { createGlobeLink } from './globelink.js';
+import { createPanel } from './panel.js?v=13';
 import { AGENT_META, IDS, stationView } from './livestate.js';
 try {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -72,6 +73,7 @@ try {
   createPanel((id) => view.go('st_' + id, 1.4), IDS, AGENT_META);
   const hero = IDS.find((i) => AGENT_META[i].label === 'IRON_MAN'); view.set('st_' + hero);
   const faceScan = createFaceScan({ avatars, view });
+  const globeLink = createGlobeLink({ avatars, view, renderer, live });
   const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => { const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime; updateScreens(dt, t); updateRacks(dt); updateCommand(command, t); live.update(t); avatars.update(dt, t); faceScan.update(t); boards.update(dt, t); interact.update(dt); quality.frame(dt); view.update(); renderer.render(scene, view.cam); });
+  renderer.setAnimationLoop(() => { const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime; updateScreens(dt, t); updateRacks(dt); updateCommand(command, t); live.update(t); avatars.update(dt, t); faceScan.update(t); boards.update(dt, t); interact.update(dt); quality.frame(dt); view.update(); globeLink.update(dt, t); renderer.render(scene, view.cam); });
 } catch (e) { const el = document.getElementById('err'); el.style.display = 'flex'; el.textContent = 'AVENGERS LAB could not start: ' + e.message; console.error(e); }
