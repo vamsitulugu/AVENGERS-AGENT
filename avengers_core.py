@@ -527,8 +527,30 @@ def find_files(pattern: str, folder: str = "~") -> str:
 
 
 # ---- Black Widow: web research
+def _news_results(query: str):
+    """Headlines from Google News' public RSS feed (no package or key). Returns a list shaped like the search results."""
+    import xml.etree.ElementTree as ET
+    topic = re.sub(r"\b(today'?s|the|latest|news|about|on)\b", " ", query, flags=re.I)
+    topic = " ".join(topic.split()) or "top stories"
+    age = " when:1d" if re.search(r"\btoday", query, re.I) else " when:7d"
+    try:
+        r = requests.get("https://news.google.com/rss/search", params={"q": topic + age, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"},
+                         timeout=15, headers={"User-Agent": "Mozilla/5.0 AVENGERS"})
+        r.raise_for_status()
+        items = ET.fromstring(r.content).findall("./channel/item")[:5]
+    except Exception as e:
+        log(f"news feed failed: {e}")
+        return []
+    return [{"title": i.findtext("title", ""), "href": i.findtext("link", ""), "body": i.findtext("pubDate", "")} for i in items]
+
+
 def _search_results(query: str):
-    """Return (results, error). Tries several free search backends."""
+    """Return (results, error). News questions use the news feed first; otherwise several free search backends."""
+    is_news = bool(re.search(r"\bnews\b", query, re.I))
+    if is_news:
+        found = _news_results(query)
+        if found:
+            return found, ""
     try:
         from ddgs import DDGS
     except ImportError:
@@ -537,7 +559,12 @@ def _search_results(query: str):
         except ImportError:
             return None, "ERROR: search package missing. Run: pip install ddgs"
     results, last_error, spare = None, "", None
-    for backend in ("auto", "bing", "duckduckgo", "brave"):
+    for backend in ("auto", "bing", "duckduckgo", "brave", "retry"):
+        if backend == "retry":   # the free services sometimes refuse quick repeats: wait a moment and ask once more
+            if spare:
+                break
+            time.sleep(2)
+            backend = "auto"
         try:
             results = DDGS().text(query, max_results=5, backend=backend)
             good = [r for r in results or [] if str(r.get("href", "")).startswith(("http://", "https://"))]
@@ -1428,7 +1455,7 @@ def summarize_actions(actions):
     for name, args, ok, result in actions:
         first = result.strip().splitlines()[0] if result.strip() else ""
         if not ok:
-            reason = re.sub(r"^(ERROR|DENIED|BLOCKED)\W*", "", first).strip()
+            reason = re.sub(r"^(ERROR|DENIED|BLOCKED)\W*", "", first).split(" Tell the user")[0].strip()
             out.append(f"{name.replace('_', ' ')} failed. {reason[:120]}".strip())
         elif name == "open_app":
             out.append(f"Opened {args.get('name', 'the app')}.")
