@@ -297,6 +297,10 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     const dirU = E.clone().sub(d.S).normalize(), dirF = Wp.clone().sub(E).normalize();
     const fU = new THREE.Quaternion().setFromUnitVectors(d.dirU, dirU).multiply(d.qU); setWorld(d.a.upper, fU);
     const fF = new THREE.Quaternion().setFromUnitVectors(d.dirF, dirF).multiply(d.qF); setWorld(d.a.fore, fF);
+    if (tune.handFollow) {   // heavy-mesh models (Hulk): the hand and fingers stay exactly in their model pose and simply ride on the forearm (no wrist twist, no finger curl = nothing to crush)
+      d.a.hand.quaternion.copy(d.rest.h); for (const f of d.fing) if (f.bone.userData.restQ) f.bone.quaternion.copy(f.bone.userData.restQ);
+      d.a.hand.updateWorldMatrix(false, true); return;
+    }
     // hand: point along p.dir, then roll so the palm faces p.palm
     const sw = new THREE.Quaternion().setFromUnitVectors(d.dirH, p.dir);
     if (d.palm) {

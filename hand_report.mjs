@@ -1,4 +1,4 @@
-// Reads the Iron Man and Spider-Man .glb files (only the small JSON part, so even the 178 MB file is instant)
+// Reads the Iron Man, Spider-Man and Hulk .glb files (only the small JSON part, so even the 178 MB file is instant)
 // and writes hand_report.json: where the wrist, thumb and finger bones sit in the model's rest pose.
 // Run from the avengers folder:   node hand_report.mjs
 import fs from 'fs'; import path from 'path';
@@ -11,7 +11,7 @@ const local = (n) => {
 };
 const clean = (s) => (s || '').replace(/^mixamorig:?/i, '').replace(/_\d+$/, '');
 const out = {};
-for (const f of fs.readdirSync(dir).filter((f) => /iron|spider/i.test(f) && /\.glb$/i.test(f))) {
+for (const f of fs.readdirSync(dir).filter((f) => /iron|spider|hulk/i.test(f) && /\.glb$/i.test(f))) {
   const fd = fs.openSync(path.join(dir, f), 'r'), hd = Buffer.alloc(20); fs.readSync(fd, hd, 0, 20, 0);
   const len = hd.readUInt32LE(12), buf = Buffer.alloc(len); fs.readSync(fd, buf, 0, len, 20); fs.closeSync(fd);
   const j = JSON.parse(buf.toString('utf8')), W = new Array(j.nodes.length), neg = [];
