@@ -1,4 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
+import { findBody } from './performer.js';
 import * as LAYOUT from './layout.js';   // namespace import: a stale cached layout.js can never break the whole lab
 // Hand gestures and keyboard typing for a character (Iron Man by default).
 //  * If the .glb has a skeleton (arm / forearm / hand bones, any common naming: Mixamo, Rigify, Unreal, Blender .L/.R ...), the arms are moved
@@ -82,7 +83,9 @@ export function findRig(root, lat) {
 }
 
 // ------------------------------------------------------------------ the animator
-export function createAnimator({ pivot, root, holder, H, say = () => {}, label = 'IRON MAN', fingers = 1, back = 0 }) {
+export function createAnimator({ pivot, root, holder, H, say = () => {}, label = 'IRON MAN', fingers = 1, back = 0, tune = {} }) {
+  const fingerK = tune.fingers ?? fingers;                      // finger curl strength from the avatar config (was ignored before)
+  const REL = tune.armsDown ? { out: 0.2, fwd: 0.04, ...tune.armsDown } : null;   // models whose rest pose is a T-pose: hang the arms down instead
   pivot.updateMatrixWorld(true);
   const piv = new THREE.Matrix4().copy(pivot.matrixWorld).invert();
   const toPivot = (o, v) => o.getWorldPosition(v).applyMatrix4(piv);
@@ -252,6 +255,9 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     } else if (name === 'clap') {
       const c = 0.5 + 0.5 * Math.cos(t * 10);
       res.T = mid.clone().add(at(sd * (0.02 + 0.14 * c) * La, -0.05 * La, 0.55 * La)); res.dir = at(0, 0.5, 1).normalize(); res.palm = at(-sd, 0, 0); res.pole = at(sd * 0.7, -1, -0.2).normalize(); res.curl = 0.1;
+    } else if (name === 'relax') {   // arms hanging down at the sides, elbows softly bent, fingers loose (the resting pose of T-pose models)
+      const o = REL ? REL.out : 0.2, f = REL ? REL.fwd : 0.04;
+      res.T = S.clone().add(at(sd * o * La, -0.93 * La, f * La)); res.dir = at(sd * 0.08, -1, 0.12).normalize(); res.palm = at(-sd, 0, 0); res.pole = at(sd * 0.5, -0.1, -1).normalize(); res.curl = 0.25;
     } else {   // present: both palms open, offering
       res.T = S.clone().add(at(sd * 0.32 * La, -0.34 * La + 0.04 * La * Math.sin(t * 2.6), 0.7 * La)); res.dir = F.clone(); res.palm = U.clone(); res.curl = 0.05;
     }
@@ -302,8 +308,8 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     const fH = bend.multiply(new THREE.Quaternion().setFromAxisAngle(dirF, roll)).multiply(N); setWorld(d.a.hand, fH);
     // fingers curl towards the palm, carried with the hand
     const handSwing = fH.clone().multiply(d.qH.clone().invert());
-    if (fingers && d.palm) for (const f of d.fing) {
-      const c = (p.fcurl ? p.fcurl[['thumb', 'index', 'middle', 'ring', 'pinky'].indexOf(f.chain)] : p.curl) ?? p.curl, ang = fingers * c * (f.thumb ? 0.55 : 1);
+    if (fingerK && d.palm) for (const f of d.fing) {
+      const c = (p.fcurl ? p.fcurl[['thumb', 'index', 'middle', 'ring', 'pinky'].indexOf(f.chain)] : p.curl) ?? p.curl, ang = fingerK * c * (f.thumb ? 0.55 : 1);
       ax.crossVectors(f.dir, d.palm).normalize().applyQuaternion(handSwing);
       f.bone.parent.updateWorldMatrix(true, false); wq(f.bone.parent, tq).premultiply(pivInvQ());
       tq2.setFromAxisAngle(ax, ang);   // world rotation of this joint, on top of what the parent carries
@@ -317,6 +323,12 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
       d.a.upper.updateWorldMatrix(false, true);
     }
   };
+  const liveShift = (d) => pivot.worldToLocal(d.a.upper.getWorldPosition(V())).sub(d.S);
+  const mixPose = (a, b, k, d) => {   // k = 0 -> relaxed pose a, k = 1 -> gesture pose b
+    const abs = !!b.abs, Ta = a.T.clone(); if (abs) Ta.add(liveShift(d));
+    const mv = (x, y) => { const v = x.clone().lerp(y, k); return v.lengthSq() < 1e-4 ? y.clone() : v.normalize(); };
+    return { T: Ta.lerp(b.T, k), abs, dir: mv(a.dir, b.dir), palm: mv(a.palm, b.palm), pole: mv(a.pole, b.pole), curl: a.curl + (b.curl - a.curl) * k, fcurl: b.fcurl ? b.fcurl.map((c) => a.curl + (c - a.curl) * k) : null };
+  };
   const holoHand = (g, T, p, w, curl) => {
     g.visible = false; return;   // no fake glowing hands any more
     // eslint-disable-next-line no-unreachable
@@ -327,6 +339,30 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     g.children.forEach((c) => { if (c.material) c.material.opacity = 0.55 * w; });
     g.userData.f.forEach((f) => { f.children[0].material.opacity = 0.55 * w; });
   };
+
+  // ---- breathing for models with no idle clip: a slow, small rocking of the lower spine bones (the ones performer.js does not drive); the arms follow the live shoulders
+  const breathBones = [];
+  if (tune.breath) {
+    try {
+      const skip = findBody(root).spine, bn = []; root.traverse((o) => { if (o.isBone) bn.push(o); });
+      const nm = (b) => b.name.replace(/^mixamorig:?/i, '').toLowerCase();
+      let t0 = bn.filter((b) => /spine|chest|torso/.test(nm(b)) && !JUNK.test(nm(b)) && !/end|top|nub|tip/.test(nm(b)) && b !== skip).sort((a, b) => depthOf(a) - depthOf(b)).slice(0, 2);
+      if (!t0.length) t0 = bn.filter((b) => { const k = classify(b.name); return k && k.kind === 'clav'; });
+      t0.forEach((b, i) => breathBones.push({ b, rest: b.quaternion.clone(), amp: i ? 0.018 : 0.03 }));
+    } catch (e) { console.warn('[anim] breathing setup failed', e); }
+    if (breathBones.length) { L.push(`${label} breathing: ${breathBones.map((x) => x.b.name).join(', ')}`); console.info('[anim] ' + L[L.length - 1]); }
+  }
+  const lfW = V(), bq = new THREE.Quaternion(), bpw = new THREE.Quaternion(), bR = new THREE.Quaternion();
+  function breathe(t) {
+    if (!breathBones.length) return;
+    pivot.getWorldQuaternion(bpw); lfW.copy(Lf).applyQuaternion(bpw);
+    const ph = Math.sin(t * 1.7) + 0.25 * Math.sin(t * 3.4 + 1);   // in, a little hold, out
+    for (const x of breathBones) {
+      x.b.parent.updateWorldMatrix(true, false); x.b.parent.getWorldQuaternion(bpw);
+      bR.setFromAxisAngle(lfW, x.amp * ph);
+      x.b.quaternion.copy(bq.copy(bpw).invert().multiply(bR).multiply(bpw).multiply(x.rest)); x.b.updateWorldMatrix(false, true);
+    }
+  }
 
   // ---- per-frame
   const tmpT = V();
@@ -360,8 +396,14 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
       keys.instanceColor.needsUpdate = true; kb.children[0].position.y = -0.012 * La + 0.003 * Math.sin(t * 3);
     }
     if (mode === 'rig') {
+      breathe(t);
       pivot.updateMatrixWorld(true);
       for (const s of used) {
+        if (REL) {   // arms-down models: the arm is ALWAYS posed; a gesture blends in from the relaxed pose and back out again
+          const w0 = ease(clamp(st.w[s], 0, 1)), pr = pose('relax', s, t); let p = pr;
+          if (w0 > 0.005) { const pg = pose(mt, s, t); pg.fcurl = mt === 'type' ? st.tap[s].curl : pg.fcurl || null; p = mixPose(pr, pg, w0, arm[s]); }
+          solveArm(arm[s], p.T, p, 1); continue;
+        }
         const w = st.w[s]; if (w < 0.01) { st.sm[s] = null; const dd = arm[s]; if (dd.dirty) { dd.dirty = false; dd.a.upper.quaternion.copy(dd.rest.u); dd.a.fore.quaternion.copy(dd.rest.f); dd.a.hand.quaternion.copy(dd.rest.h); for (const f of dd.fing) if (f.bone.userData.restQ) f.bone.quaternion.copy(f.bone.userData.restQ); dd.a.upper.updateWorldMatrix(false, true); } continue; } const p0 = pose(mt, s, t); p0.fcurl = mt === 'type' ? st.tap[s].curl : p0.fcurl || null; const p = glide(s, p0, dt, settled); solveArm(arm[s], p.T, p, ease(clamp(w, 0, 1)));
       }
     } else {

@@ -12,10 +12,10 @@ import { BACK, DESK } from './layout.js';
 // They never walk anywhere: when their agent is chosen / working their floor ring and a light beam switch on in the agent colour.
 // Tuning without editing code: open the lab with ?yaw=ironman:180,hulk:90 (turn a model) and/or ?h=hulk:2.8 (height in metres).
 const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so the characters read clearly from the wide shot
-  ironman: { match: /iron/i, height: 3.2, yaw: 0, anim: { fingers: 0.15 } },
+  ironman: { match: /iron/i, height: 3.2, yaw: 0, anim: { fingers: 0.15, armsDown: { out: 0.24, fwd: 0.04 } } },
   captain: { match: /captain|america/i, height: 3.3, yaw: 0, hide: /thor|hammer|mjolnir/i },  // the supplied file also contains Thor's hammer
-  spiderman: { match: /spider/i, height: 3.0, yaw: 0, anim: { fingers: 0.3 } },
-  hulk: { match: /hulk/i, height: 4.4, yaw: 0, anim: { fingers: 0, roll: 0.6, bend: 0.35, screenDist: 1.08, screenDrop: 0.34 } },   // Hulk's hands stay in their model pose (curling them crushes the mesh); arms nearly straight
+  spiderman: { match: /spider/i, height: 3.0, yaw: 0, anim: { fingers: 0.3, armsDown: { out: 0.16, fwd: 0.04 } } },
+  hulk: { match: /hulk/i, height: 4.4, yaw: 0, anim: { fingers: 0, roll: 0.6, bend: 0.35, screenDist: 1.08, screenDrop: 0.34, armsDown: { out: 0.32, fwd: 0.06 } } },   // Hulk's hands stay in their model pose (curling them crushes the mesh); arms nearly straight
   blackwidow: { match: /widow|natasha/i, height: 3.0, yaw: 0 },
 };
 export const HEIGHTS = Object.fromEntries(Object.entries(CONFIG).map(([k, v]) => [k, v.height]));
@@ -109,7 +109,7 @@ export function createAvatars({ renderer, lab, command, live, director }) {
     // Either one failing on an unusual model switches only itself off; the character still stands there as before.
     holder.updateWorldMatrix(true, true);
     let anim = null, perf = null;
-    try { anim = createAnimator({ pivot, root, holder, H, say, label: AGENT_META[id].name, back: BACK[id] || 0, tune: { ...(cfg.anim || {}), ...(TUNING[id] || {}) } }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
+    try { anim = createAnimator({ pivot, root, holder, H, say, label: AGENT_META[id].name, back: BACK[id] || 0, tune: { ...(cfg.anim || {}), ...(TUNING[id] || {}), breath: !mixer } }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
     catch (e) { console.warn(`[avatar ${id}] hand animation off:`, e); rigNotes.push(`${AGENT_META[id].name}: HANDS OFF (${String(e.message || e).slice(0, 80)})`); }
     if (anim) rigNotes.push(anim.mode === 'rig' ? `${AGENT_META[id].name}: arms ${Object.keys(anim.rig.arms).join('+')}` : `${AGENT_META[id].name}: NO ARMS FOUND, bones: ${anim.rig.boneNames.slice(0, 14).join(', ') || 'none (no skeleton)'}`);
     // stand for the touch screen: a rod from the desk top (or the platform floor) up to the bottom edge of the screen
