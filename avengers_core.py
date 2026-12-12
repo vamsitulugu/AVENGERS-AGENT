@@ -209,6 +209,8 @@ def open_path(path: str) -> str:
     if p.is_file() and p.suffix.lower() in RISKY_EXT:
         return f"BLOCKED: {p.suffix} files can run code, so they are not opened automatically."
     os.startfile(str(p))
+    if p.is_dir():   # say clearly that nothing was read, so the model cannot make up file names
+        return f"Opened {p} in a window. Its contents were NOT read; use list_dir to get the file names."
     return f"Opened {p}"
 
 
@@ -400,7 +402,9 @@ def organize_undo() -> str:
 
 # ---- Iron Man: files
 def list_dir(path: str) -> str:
-    p = safe_path(path)
+    short = re.sub(r"^~[\\/]*", "", str(path).strip()).strip("\\/ ").lower()
+    known = _known_folder_roots(short) if short in ("desktop", "documents", "downloads") else []
+    p = known[0] if known else safe_path(path)
     if not p.is_dir():
         return f"ERROR: not a folder: {p}"
     items = sorted(p.iterdir(), key=lambda x: (x.is_file(), x.name.lower()))[:100]
@@ -919,7 +923,7 @@ TOOLS = {
 
 # Tools whose output is shown to you exactly as returned (the model cannot reword or invent it).
 DISPLAY_TOOLS = {"recall", "organize_preview", "list_tasks", "list_dir", "find_files", "read_notes", "get_time",
-                 "system_info", "list_windows", "clipboard_get"}
+                 "system_info", "list_windows", "clipboard_get", "web_search"}
 
 # ------------------------------------------------------ the specialists
 SPECIALISTS = {
@@ -941,7 +945,7 @@ SPECIALISTS = {
     "HULK": {
         "title": "Hulk", "color": "92", "aliases": ("hulk",),
         "role": "You are Hulk, the execution specialist. You open and close apps, open files, folders and links, type into windows and run approved commands. Do exactly what was asked, nothing extra.",
-        "tools": ["open_app", "close_app", "list_windows", "type_text", "open_path", "open_url", "run_powershell", "system_info"],
+        "tools": ["open_app", "close_app", "list_windows", "type_text", "open_path", "open_url", "run_powershell", "system_info", "list_dir"],
     },
     "BLACK_WIDOW": {
         "title": "Black Widow", "color": "93", "aliases": ("widow", "blackwidow", "black_widow", "natasha"),
@@ -1089,7 +1093,8 @@ def execute_tool(label, name, args):
 ACTION_HINT = re.compile(r"\b(open|close|launch|start|quit|type|write|list|show|read|find|search|research|add|remember|forget|"
                          r"recall|complete|finish|organi[sz]e|tidy|copy|paste|clipboard|notify|speak|say|ram|cpu|gpu|battery|"
                          r"disk|memory|status|time|date|task|tasks|note|notes|file|files|folder|folders|run|check)\b", re.I)
-SELF_EXPLAINING = {"system_info", "get_time", "list_tasks", "recall", "open_app", "close_app", "type_text", "add_task",
+NEEDS_PROOF = re.compile(r"\b(search|research|web|internet|online|news|link|files?|folders?|downloads|documents|desktop)\b", re.I)
+SELF_EXPLAINING = {"list_dir", "system_info", "get_time", "list_tasks", "recall", "open_app", "close_app", "type_text", "add_task",
                    "complete_task", "list_windows"}
 
 
@@ -1228,6 +1233,12 @@ def run_specialist(label, user_text, chat_log):
         messages += [{"role": "user", "content": u}, {"role": "assistant", "content": a}]
     messages.append({"role": "user", "content": user_text})
     actions, nudged, done_calls = [], False, set()
+    plain = re.sub(r"^\s*(?:iron\s?man|captain(?:\s+america)?|spider[\s-]?man|hulk|black\s?widow)\b[\s,:]*", "", user_text, flags=re.I)
+    rule = _clause(plain)
+    if rule and rule[1] in ("list_dir", "web_search") and rule[1] in spec["tools"]:
+        result, ok = execute_tool(label, rule[1], rule[2])
+        actions = [(rule[1], rule[2], ok, result)]
+        return summarize_actions(actions), actions
 
     for step in range(1, MAX_STEPS + 1):
         emit("thinking", label=label)
@@ -1242,6 +1253,8 @@ def run_specialist(label, user_text, chat_log):
                 continue
             reply = clean(msg.get("content", "")) or "(no reply)"
             if schema and not actions and ACTION_HINT.search(user_text):
+                if NEEDS_PROOF.search(user_text):   # files and web answers must come from a tool, never from the model
+                    reply = "I could not do that, boss. No tool ran, so I have no real result to give you."
                 reply += "\n(No tool was used, so nothing was done on your computer.)"
             return reply, actions
         for call in calls:
@@ -1330,6 +1343,16 @@ def _clause(text, default_target=None):
     m = re.match(r"^(?:complete|finish|mark|tick off|delete|remove)\s+task\s+(?:number\s+)?#?(\d+)(?:\s+(?:as\s+)?(?:done|complete|completed|finished))?$", low)
     if m:
         return ("CAPTAIN", "complete_task", {"task_id": m.group(1)})
+    m = re.match(r"^(?:(?:list|show|read|display)(?:\s+me)?|what(?:'s|\s+is|\s+are)?)\s+(?:all\s+)?(?:the\s+|my\s+)?(?:files?(?:\s+and\s+folders)?|folders|contents?)"
+                 r"\s+(?:are\s+)?(?:in|on|of|inside)\s+(?:my\s+|the\s+)?(desktop|documents|downloads)(?:\s+folder)?$", low)
+    if m:
+        return ("IRON_MAN", "list_dir", {"path": m.group(1).title()})
+    m = (re.match(r"^(?:search|google|browse|check|look\s+up)\s+(?:on\s+)?(?:the\s+)?(?:web|internet|online|net|google)\s+(?:for|about)\s+(.+)$", t, re.I)
+         or re.match(r"^(?:search(?:\s+for)?|look\s+up|google)\s+(.+?)\s+(?:on\s+the\s+(?:web|internet)|on\s+google|online)$", t, re.I)
+         or re.match(r"^(?:gather|collect|get|find)\s+(?:me\s+)?(?:some\s+)?(?:data|information|info|details)\s+(?:about|on)\s+(.+)$", t, re.I)
+         or re.match(r"^(?:(?:get|find|give|search(?:\s+for)?)\s+(?:me\s+)?)?((?:today'?s|the\s+latest|latest)\s+(?:[\w\-]+\s+){0,4}?news(?:\s+(?:about|on)\s+.+)?)$", t, re.I))
+    if m:
+        return ("BLACK_WIDOW", "web_search", {"query": m.group(1).strip(" .?")})
     m = re.match(r"^(?:find|search for|look for|check(?: if there is| if there\'s)?(?: any)?|is there any|is there a|do i have(?: any)?)\s+"
                  r"(?:an?\s+|any\s+|the\s+)?(?:file|folder)?\s*(?:named|called)?\s*((?:[\w.\-]+\s+){0,3}?[\w.\-]+)\s*(?:file|folder)?"
                  r"(?:\s+(?:on|in)\s+(?:my\s+|the\s+)?(desktop|documents|downloads))?$", t, re.I)
@@ -1406,6 +1429,18 @@ def summarize_actions(actions):
             out.append(f"Opened {args.get('name', 'the app')}.")
         elif name == "type_text":
             out.append(f"Typed {len(str(args.get('text', '')))} characters into {args.get('window_title', 'the window')}.")
+        elif name == "list_dir":
+            rows = result.strip().splitlines()
+            files = [r[4:] for r in rows if r.startswith("[F] ")]
+            folders = [r[4:] for r in rows if r.startswith("[D] ")]
+            text = f"{args.get('path', 'That folder')} has {len(folders)} folder{'s' if len(folders) != 1 else ''} and {len(files)} file{'s' if len(files) != 1 else ''}"
+            if len(rows) >= 100:
+                text += " in the first 100 items"
+            names = (files or folders)[:5]
+            out.append(text + (", including " + ", ".join(names) if names else "") + ".")
+        elif name == "web_search":
+            titles = [b.splitlines()[0] for b in result.strip().split("\n\n") if b.strip()][:3]
+            out.append("Here is what I found on the web: " + "; ".join(titles) + ".")
         elif name == "get_time":
             out.append("It is " + result.replace(",", "").strip() + ".")
         elif name == "system_info":
@@ -1474,7 +1509,7 @@ def present(label, how, user_text, reply, actions, chat_log):
             ok = not actions or all(a[2] for a in actions)
             quiet = how.startswith("voice rule")
             if label != "CHAT" and actions and not quiet:   # a hero did real work: he talks to you about it, live, and asks what next
-                line = avengers_voice.persona_line(label, user_text, _speakable(reply), ok, _fast_call, acked=bool(_ACKED.get(label)),
+                line = _speakable(reply) if any(a[0] in ("list_dir", "web_search") for a in actions) else avengers_voice.persona_line(label, user_text, _speakable(reply), ok, _fast_call, acked=bool(_ACKED.get(label)),
                                             tools=[a[0] for a in actions])
                 print(paint(f"  [{spec['title']} says] ", spec["color"]) + line)
                 FOLLOWUP = (label, time.time())
