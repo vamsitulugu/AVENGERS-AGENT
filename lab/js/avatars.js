@@ -19,6 +19,7 @@ const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so 
   blackwidow: { match: /widow|natasha/i, height: 3.0, yaw: 0 },
 };
 export const HEIGHTS = Object.fromEntries(Object.entries(CONFIG).map(([k, v]) => [k, v.height]));
+const SHOW_BEAM = false;
 const TEX_MAX = 1024, SHADOW_TRIS = 150000;  // laptop-GPU budget: textures capped at 1024 px, only light models cast shadows
 const param = (name) => Object.fromEntries((new URLSearchParams(location.search).get(name) || '').split(',').filter(Boolean).map((p) => p.split(':')));
 const MAPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'bumpMap', 'lightMap'];
@@ -172,7 +173,7 @@ export function createAvatars({ renderer, lab, command, live, director }) {
           catch (e) { console.error(`[avatar ${id}] hand animation stopped:`, e); say(`HANDS ERROR ${AGENT_META[id].name}: ${String(e.message || e).slice(0, 110)}`, 30000); try { a.anim.relax(); } catch (e2) { /* ignore */ } a.anim = null; }
         }
         a.ring.material.color.setHex(v.level ? v.color : IDLE_COLOR); a.ring.material.opacity = v.level ? 0.55 + 0.4 * Math.sin(t * (v.level === 2 ? 8 : 4)) : 0.6;
-        a.beam.material.opacity = a.k * (0.1 + 0.05 * Math.sin(t * 5)); a.beam.visible = a.k > 0.01;
+        a.beam.visible = SHOW_BEAM && a.k > 0.01; if (a.beam.visible) a.beam.material.opacity = a.k * (0.1 + 0.05 * Math.sin(t * 5));   // the glowing light column around a working hero is switched off (set SHOW_BEAM = true to bring it back)
       }
     },
   };
