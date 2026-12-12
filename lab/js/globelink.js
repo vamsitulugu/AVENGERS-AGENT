@@ -6,6 +6,8 @@ import { IDS, AGENT_META, stationView } from './livestate.js';
 import { createGlobeSound } from './globesound.js';
 const HOLD = 3.5;          // seconds the animation stays after a tool call, so a very quick one is still seen
 const GREEN = '#3dff9a';
+const RESULT = { ok: '#eafff4', bad: '#ff4d5e' };   // the flash when a task succeeds (white-green) or fails (red)
+const FLASH = 2.5;
 const now = () => performance.now() / 1000;
 
 export function createGlobeLink({ avatars, view, renderer, live }) {
@@ -18,6 +20,16 @@ export function createGlobeLink({ avatars, view, renderer, live }) {
   let lastLog = null, spin = 0, speed = 0, clean = true;
   const fire = (id, secs = HOLD) => { until[id] = Math.max(until[id] || 0, now() + secs); };
 
+  let result = { kind: 'ok', until: 0 };
+  const flash = () => (result.until > now() ? result.kind : null);
+  const showResult = (kind) => {
+    if (kind === 'ok' && flash() === 'bad') return;   // one failed step keeps it red
+    result = { kind, until: now() + FLASH };
+    for (const id of IDS) if ((until[id] || 0) > now() - 1.5) fire(id, FLASH);   // keep the strands up long enough to see the colour
+  };
+  addEventListener('avengers:row', (e) => { if (e.detail.kind === 'ok' || e.detail.kind === 'bad') showResult(e.detail.kind); });
+  window.AvengersLab.globeResult = showResult;   // test: Shift+S = success, Shift+F = failed
+  addEventListener('keydown', (e) => { if (e.shiftKey && !e.ctrlKey && (e.key === 'S' || e.key === 'F')) { fire(looking(), FLASH); showResult(e.key === 'S' ? 'ok' : 'bad'); } });
   live.onChange((st) => {   // the log also catches tool calls that started and ended between two polls
     const log = st.log || [], newest = log.reduce((m, l) => Math.max(m, l.t), 0);
     if (lastLog !== null) for (const l of log) if (l.kind === 'tool' && l.t > lastLog) { const id = IDS.find((i) => AGENT_META[i].label === l.label); if (id) fire(id); }
@@ -44,7 +56,9 @@ export function createGlobeLink({ avatars, view, renderer, live }) {
     const el = document.getElementById('globe'); if (!el) return null;
     el.querySelectorAll('.meridian').forEach((m, i) => m.setAttribute('rx', (52 * Math.abs(Math.cos(spin + i * Math.PI / 4 + 0.15))).toFixed(1)));
     el.querySelector('.land').setAttribute('transform', `translate(${((spin * 33) % 110).toFixed(1)} 0)`);
-    el.style.filter = speed > 0.1 ? `drop-shadow(0 0 ${(speed * 5).toFixed(1)}px ${GREEN})` : '';
+    const kind = flash();
+    el.style.filter = kind ? `drop-shadow(0 0 14px ${RESULT[kind]}) drop-shadow(0 0 6px ${RESULT[kind]})` : speed > 0.1 ? `drop-shadow(0 0 ${(speed * 5).toFixed(1)}px ${GREEN})` : '';
+    el.querySelector(':scope > circle').setAttribute('fill', kind === 'bad' ? '#b0101f' : kind === 'ok' ? '#12a36a' : '#0a4fc0');
     return el.querySelector(':scope > circle').getBoundingClientRect();
   }
 
@@ -64,7 +78,7 @@ export function createGlobeLink({ avatars, view, renderer, live }) {
       const end = { x: to.x + f * radius * 1.7, y: to.y + radius * (0.85 - 1.3 * f * f) };   // each one attaches to its own spot under the globe
       const sway = Math.sin(t * 1.4 + i * 1.9) * 12;
       const s = [from, { x: from.x + f * 420 + sway, y: from.y - 120 - 140 * n }, { x: end.x + f * 300 - sway, y: end.y + 60 + 90 * n }, end];
-      g.strokeStyle = g.fillStyle = i % 3 ? GREEN : '#3de8d0';
+      g.strokeStyle = g.fillStyle = flash() ? RESULT[flash()] : i % 3 ? GREEN : '#3de8d0';
       g.beginPath(); g.moveTo(s[0].x, s[0].y); g.bezierCurveTo(s[1].x, s[1].y, s[2].x, s[2].y, s[3].x, s[3].y);
       g.lineWidth = 5; g.globalAlpha = 0.07 * k; g.stroke();   // soft glow
       g.lineWidth = 1.2; g.globalAlpha = 0.45 * k; g.stroke();
@@ -74,7 +88,7 @@ export function createGlobeLink({ avatars, view, renderer, live }) {
       }
       dot(end, 2.5, k);
     }
-    g.strokeStyle = GREEN; g.lineWidth = 2;
+    g.strokeStyle = flash() ? RESULT[flash()] : GREEN; g.lineWidth = 2;
     for (let i = 0; i < 3; i++) {   // rings: around the globe, and spreading from the foot of the fountain
       const u = (t * 0.8 + i / 3) % 1;
       g.globalAlpha = k * (1 - u); g.beginPath(); g.arc(to.x, to.y, radius + u * 18, 0, 7); g.stroke();
@@ -94,12 +108,17 @@ export function createGlobeLink({ avatars, view, renderer, live }) {
       }
       const globe = turnGlobe(dt, IDS.some((id) => (until[id] || 0) > time));
       sound.update(Math.max(0, ...on.map((id) => power[id])));
-      if (!on.length && clean) return;
+      const kind = flash();
+      if (!on.length && !kind && clean) return;
       const dpr = Math.min(devicePixelRatio, 1.5), W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
-      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, innerWidth, innerHeight); clean = !on.length;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, innerWidth, innerHeight); clean = !on.length && !kind;
       if (!globe || !globe.width) return;
       const to = { x: globe.left + globe.width / 2, y: globe.top + globe.height / 2 };
+      if (kind) {   // one burst ring from the globe
+        const p = 1 - (result.until - time) / FLASH;
+        g.strokeStyle = RESULT[kind]; g.lineWidth = 4 * (1 - p); g.globalAlpha = 1 - p; g.beginPath(); g.arc(to.x, to.y, globe.width / 2 + p * 110, 0, 7); g.stroke(); g.globalAlpha = 1;
+      }
       for (const id of on) { const a = avatars.by[id]; if (a && a.anim && a.anim.screen) stream(a.anim, to, globe.width / 2, power[id], t); }
     },
   };

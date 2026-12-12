@@ -536,14 +536,19 @@ def _search_results(query: str):
             from duckduckgo_search import DDGS
         except ImportError:
             return None, "ERROR: search package missing. Run: pip install ddgs"
-    results, last_error = None, ""
+    results, last_error, spare = None, "", None
     for backend in ("auto", "bing", "duckduckgo", "brave"):
         try:
             results = DDGS().text(query, max_results=5, backend=backend)
-            if results:
-                return results, ""
+            good = [r for r in results or [] if str(r.get("href", "")).startswith(("http://", "https://"))]
+            if good:
+                return good, ""
+            if results and not spare:   # this backend only gave internal redirect links ("/go/..."): try the next one
+                spare = [{**r, "href": "(no direct link)"} for r in results]
         except Exception as e:
             last_error = str(e)
+    if spare:
+        return spare, ""
     return None, f"ERROR: search returned nothing ({last_error or 'no results'}). Tell the user; do not answer from memory."
 
 
