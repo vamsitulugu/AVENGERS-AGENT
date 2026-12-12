@@ -199,6 +199,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     for (let i = 0; i < 22; i++) { const bh = Hh * (0.04 + 0.1 * Math.abs(Math.sin(i * 1.7))); g.fillRect(W * (0.5 + i * 0.021), Hh * 0.96 - bh, W * 0.012, bh); }
   }
   const tex = new THREE.CanvasTexture(cv); if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+  const scan = { on: false, tex: null };   // face scan (facescan.js): while on, this big screen shows the camera instead of the task console
   const scrMat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
   screen.add(new THREE.Mesh(new THREE.PlaneGeometry(Ws, Hs), scrMat));
   const scrFrame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(Ws, Hs)), new THREE.LineBasicMaterial({ color: 0x7fe9ff, transparent: true, opacity: 0.9, toneMapped: false })); screen.add(scrFrame);
@@ -415,7 +416,9 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
       tp.env = Math.max(0, tp.env - dt * 7); tp.x += ((tp.col / 5 - 0.5) * 2 - tp.x) * Math.min(1, dt * 12);
       tp.curl = [0.3, 0.3, 0.3, 0.3, 0.3].map((c, i) => c + (i === tp.finger + 1 ? 0.55 * tp.env : 0));
     }
-    scrMat.opacity = 0.55 + 0.35 * st.kbOp; sweep.position.y = ((t * 0.22) % 1 - 0.5) * Hs; spin.rotation.z = t * 0.9;
+    const showScan = scan.on && !!scan.tex; if (scrMat.map !== (showScan ? scan.tex : tex)) scrMat.map = showScan ? scan.tex : tex;
+    scrMat.opacity = showScan ? 0.97 : 0.55 + 0.35 * st.kbOp; sweep.visible = spin.visible = !showScan;
+    if (!showScan) { sweep.position.y = ((t * 0.22) % 1 - 0.5) * Hs; spin.rotation.z = t * 0.9; }
     for (const s of ['L', 'R']) { const rp = ripples[s]; rp.userData.a = Math.max(0, rp.userData.a - dt * 2.6); rp.visible = rp.userData.a > 0.01; rp.scale.setScalar(0.03 * H * (1.8 - rp.userData.a)); rp.material.opacity = 0.9 * rp.userData.a; }
     if (kb.visible) {
       for (let i = 0; i < glow.length; i++) { glow[i] = Math.max(0, glow[i] - dt * 4.5); cc.copy(c0).lerp(c1, glow[i]); keys.setColorAt(i, cc); }
@@ -440,6 +443,6 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
   const relax = () => {   // put every arm back into its relaxed pose right now
     for (const s of used) { const dd = arm[s]; if (!dd || !dd.rest) continue; dd.a.upper.quaternion.copy(dd.rest.u); dd.a.fore.quaternion.copy(dd.rest.f); dd.a.hand.quaternion.copy(dd.rest.h); for (const f of dd.fing) if (f.bone.userData.restQ) f.bone.quaternion.copy(f.bone.userData.restQ); dd.a.upper.updateWorldMatrix(false, true); }
   };
-  return { mode, report: L[0], rig, play, stop, relax, update, pose: st, poseFn: pose, GESTURES: [...BOTH, ...RIGHT, 'idle'], reach: La, keyboard: kb, screen, screenW: Ws, screenH: Hs, arms: arm,
+  return { mode, report: L[0], rig, play, stop, relax, update, pose: st, poseFn: pose, GESTURES: [...BOTH, ...RIGHT, 'idle'], reach: La, keyboard: kb, screen, scan, screenW: Ws, screenH: Hs, arms: arm,
     setAuto: (on) => { st.auto = !!on; }, setAmp: (a) => { st.amp = a; }, get gesture() { return st.mode; } };
 }

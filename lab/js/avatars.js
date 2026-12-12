@@ -3,7 +3,7 @@ import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { DRACOLoader } from '../vendor/DRACOLoader.js';
 import { MeshoptDecoder } from '../vendor/meshopt_decoder.module.js';
 import { IDS, AGENT_META, IDLE_COLOR, stationView } from './livestate.js';
-import { createAnimator } from './anim.js';
+import { createAnimator } from './anim.js?v=4';
 import { createPerformer } from './performer.js';
 import { PERSONA } from './emotion.js';
 import { BACK, DESK } from './layout.js';

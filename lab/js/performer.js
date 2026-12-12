@@ -30,7 +30,7 @@ export function findBody(root) {
   const depth = (o) => { let d = 0; for (let p = o.parent; p; p = p.parent) d++; return d; };
   const named = (re, bad = BAD) => bones.filter((b) => { const n = strip(b.name); return re.test(n) && !bad.test(n.replace(/\bhead\b|\bneck\b|\bjaw\b/g, '')); });
   const pick = (l, deepest = false) => l.sort((a, b) => (deepest ? depth(b) - depth(a) : depth(a) - depth(b)))[0] || null;
-  const head = pick(named(/\bhead\d*\b/)), neck = pick(named(/\bneck\d*\b/)), jaw = pick(named(/\b(jaw|chin)\b/), false);
+  const head = pick(named(/\bhead\d*\b/)), neck = pick(named(/\bneck\d*\b/)), jaw = pick(named(/\b(jaw|chin|mouth)\b/), false);   // Hulk's jaw bone is called Bone_mouth
   const spines = named(/\b(spine|chest|torso)\d*\b/), up = spines.find((b) => /\b(spine ?2|spine ?02|chest|upper ?chest|spine ?3|spine ?03)\b/.test(strip(b.name))) || pick(spines, true);
   const meshes = []; root.traverse((o) => { if (o.isMesh && o.morphTargetDictionary && o.morphTargetInfluences) meshes.push(o); });
   const morph = Object.fromEntries(Object.keys(MORPHS).map((k) => [k, []]));
@@ -38,8 +38,58 @@ export function findBody(root) {
   return { head, neck, jaw, spine: up, morph, bones: bones.length };
 }
 
-export function createPerformer({ id, root, pivot, holder, H, color, getCamera }) {
+// Models that have no jaw bone and no mouth morph targets (Captain America, Black Widow) get a jaw built for them:
+// a new bone is hinged inside the head, and the skin weights of the lower-face vertices (below the lip line, front half of the head) are
+// partly moved from the head bone onto it, so rotating that one bone opens and closes the mouth. Everything is measured from the
+// model itself (proportions, not fixed numbers), so it works whatever the model's size. Tune: perf.jawSeam (lip line, share of the head height from the chin),
+// perf.jawHinge (hinge height), perf.jawAngle (how far the mouth opens; a negative number flips the direction).
+export function addAutoJaw(root, head, { jawSeam = 0.27, jawHinge = 0.42 } = {}) {
+  const meshes = []; root.traverse((o) => { if (o.isSkinnedMesh && o.skeleton && o.skeleton.bones.includes(head) && o.geometry.attributes.skinIndex) meshes.push(o); });
+  if (!meshes.length) return null;
+  const v = new THREE.Vector3(), idxOf = (m) => m.skeleton.bones.indexOf(head);
+  const headW = (g, i, h) => { const si = g.attributes.skinIndex, sw = g.attributes.skinWeight; let w = 0; if (si.getX(i) === h) w += sw.getX(i); if (si.getY(i) === h) w += sw.getY(i); if (si.getZ(i) === h) w += sw.getZ(i); if (si.getW(i) === h) w += sw.getW(i); return w; };
+  const xs = [], ys = [], zs = [];
+  for (const m of meshes) {   // pass 1: where is the head? (vertices that mostly follow the head bone, in the model's bind pose)
+    const g = m.geometry, pos = g.attributes.position, h = idxOf(m);
+    for (let i = 0; i < pos.count; i++) if (headW(g, i, h) > 0.5) { v.fromBufferAttribute(pos, i).applyMatrix4(m.bindMatrix); xs.push(v.x); ys.push(v.y); zs.push(v.z); }
+  }
+  if (ys.length < 60) return null;
+  const pct = (a, p) => { const f = Float32Array.from(a).sort(); return f[Math.min(f.length - 1, Math.max(0, Math.floor(p * (f.length - 1))))]; };
+  const yMin = pct(ys, 0.03), yMax = pct(ys, 0.97), R = yMax - yMin, zLo = pct(zs, 0.03), zHi = pct(zs, 0.97), D = zHi - zLo, xc = pct(xs, 0.5), zc = (zLo + zHi) / 2;
+  if (!(R > 0) || !(D > 0)) return null;
+  const sk0 = meshes[0].skeleton, Binv = sk0.boneInverses[sk0.bones.indexOf(head)]; if (!Binv) return null;
+  const Hb = new THREE.Matrix4().copy(Binv).invert();   // the head's world matrix in the bind pose
+  const P = new THREE.Vector3(xc, yMin + jawHinge * R, zc - 0.05 * D), off = P.clone().applyMatrix4(Binv);   // hinge point, in the head bone's own space
+  const jaw = new THREE.Bone(); jaw.name = 'AutoJaw'; jaw.position.copy(off); head.add(jaw);
+  const jinv = new THREE.Matrix4().multiplyMatrices(Hb, new THREE.Matrix4().makeTranslation(off.x, off.y, off.z)).invert();
+  const jawIndex = new Map();
+  for (const m of meshes) if (!jawIndex.has(m.skeleton)) { const sk = m.skeleton; jawIndex.set(sk, sk.bones.length); sk.bones.push(jaw); sk.boneInverses.push(jinv.clone()); sk.init(); if (sk.boneTexture) { sk.boneTexture.dispose(); sk.boneTexture = null; } }
+  const seamY = yMin + jawSeam * R, up = 0.025 * R, down = 0.035 * R, sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  let moved = 0;
+  for (const m of meshes) {   // pass 2: hand part of the head weight of every lower-face vertex over to the new jaw bone
+    const g = m.geometry, pos = g.attributes.position, si = g.attributes.skinIndex, sw = g.attributes.skinWeight, h = idxOf(m), j = jawIndex.get(m.skeleton);
+    for (let i = 0; i < pos.count; i++) {
+      const wh = headW(g, i, h); if (wh < 0.05) continue;
+      v.fromBufferAttribute(pos, i).applyMatrix4(m.bindMatrix);
+      const a = sm(seamY + up, seamY - down, v.y) * sm(zc - 0.12 * D, zc + 0.12 * D, v.z); if (a < 0.02) continue;
+      const I = [si.getX(i), si.getY(i), si.getZ(i), si.getW(i)], W = [sw.getX(i), sw.getY(i), sw.getZ(i), sw.getW(i)];
+      const sh = I.findIndex((x, k) => x === h && W[k] > 0), free = W.findIndex((w) => w <= 1e-6); if (sh < 0) continue;
+      if (free >= 0) { I[free] = j; W[free] = W[sh] * a; W[sh] *= 1 - a; } else if (a > 0.5) I[sh] = j; else continue;
+      si.setXYZW(i, I[0], I[1], I[2], I[3]); sw.setXYZW(i, W[0], W[1], W[2], W[3]); moved++;
+    }
+    si.needsUpdate = true; sw.needsUpdate = true;
+  }
+  if (!moved) { head.remove(jaw); return null; }
+  return { bone: jaw, moved };
+}
+
+export function createPerformer({ id, root, pivot, holder, H, color, getCamera, tune = {} }) {
   const body = findBody(root), persona = PERSONA[id] || PERSONA.ironman, hasBones = body.bones > 0 && !!body.head;
+  let mouthMode = body.jaw ? 'jaw bone' : body.morph.jaw.length ? 'face morphs' : 'ring only';
+  if (!body.jaw && !body.morph.jaw.length && tune.autoJaw && body.head && body.bones) {   // no mouth at all in the file: build a jaw
+    try { const r = addAutoJaw(root, body.head, tune); if (r) { body.jaw = r.bone; mouthMode = `built jaw (${r.moved} vertices)`; } else mouthMode = 'auto jaw FAILED (head not found)'; }
+    catch (e) { console.warn(`[perform] ${id}: auto jaw failed:`, e); mouthMode = 'auto jaw FAILED'; }
+  }
   const L = {}; for (const k of ['head', 'neck', 'spine', 'jaw']) if (body[k]) L[k] = new Layer(body[k]);
   const nm = Object.values(body.morph).reduce((n, l) => n + l.length, 0);
   const report = `${id}: ${hasBones ? `head ${body.head.name}` + (body.neck ? `, neck ${body.neck.name}` : '') + (body.spine ? `, chest ${body.spine.name}` : '') + (body.jaw ? `, jaw ${body.jaw.name}` : ', no jaw bone') : 'no skeleton (whole-body motion only)'}; face morphs: ${nm ? Object.entries(body.morph).filter(([, l]) => l.length).map(([k, l]) => `${k}(${l.length})`).join(' ') : 'none (voice ring shows speech)'}`;
@@ -106,7 +156,7 @@ export function createPerformer({ id, root, pivot, holder, H, color, getCamera }
       turn('spine', y * 0.15, S.lean, 0.02 * Math.sin(t * 0.8));
       turn('neck', y * (hasNeck ? 0.4 : 0), p * (hasNeck ? 0.4 : 0), r * (hasNeck ? 0.4 : 0));
       turn('head', y * (hasNeck ? 0.6 : 0.85), p * (hasNeck ? 0.6 : 0.85), r * (hasNeck ? 0.6 : 0.85));
-      if (L.jaw) turn('jaw', 0, S.mouth * 0.28, 0);
+      if (L.jaw) turn('jaw', 0, S.mouth * (tune.jawAngle ?? 0.28), 0);
     } else {   // static model: lean and sway the whole body a little
       pivot.rotation.z = S.roll * 0.15 + 0.01 * Math.sin(t * 0.7);
     }
@@ -120,5 +170,5 @@ export function createPerformer({ id, root, pivot, holder, H, color, getCamera }
       ring.scale.setScalar(1 + 0.25 * S.mouth + 0.04 * Math.sin(t * 9)); ring.material.opacity = S.halo * (0.12 + 0.55 * S.mouth);
     }
   }
-  return { update, report, body, state: S, dispose() { holder.remove(ring); ring.geometry.dispose(); ring.material.dispose(); } };
+  return { update, report, body, state: S, mouth: mouthMode, dispose() { holder.remove(ring); ring.geometry.dispose(); ring.material.dispose(); } };
 }

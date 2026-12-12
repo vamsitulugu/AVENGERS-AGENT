@@ -12,7 +12,7 @@ import { createLive } from './live.js?v=15';
 import { createAvatars, HEIGHTS } from './avatars.js?v=13';
 import { createDirector } from './director.js';
 import { createQuality } from './quality.js?v=14';
-import { createFaceScan } from './facescan.js';
+import { createFaceScan } from './facescan.js?v=2';
 import { createPanel } from './panel.js?v=12';
 import { AGENT_META, IDS, stationView } from './livestate.js';
 try {

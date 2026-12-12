@@ -46,11 +46,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def end_headers(self):  # never let the browser keep an old copy of a lab file
+        if not getattr(self, "_nostore_sent", False):
+            self.send_header("Cache-Control", "no-store")
+        self._nostore_sent = False
+        super().end_headers()
+
     def _reply(self, code, body=b"", ctype="application/json"):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._nostore_sent = True
         self.end_headers()
         self.wfile.write(body)
 
