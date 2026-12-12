@@ -32,7 +32,29 @@ export function classify(name) {
 const depthOf = (o) => { let d = 0; for (let p = o.parent; p; p = p.parent) d++; return d; };
 const isUnder = (o, anc) => { for (let p = o.parent; p; p = p.parent) if (p === anc) return true; return false; };
 
-export function findRig(root) {
+// Last resort for models whose bones have unusual names: find the arms from the SHAPE of the skeleton (a hand = a bone that carries several finger chains, far out to the side).
+function structuralArms(root, lat, missing) {
+  root.updateWorldMatrix(true, true);
+  const bones = []; root.traverse((o) => { if (o.isBone) bones.push(o); });
+  if (bones.length < 12 || !missing.length) return {};
+  const kids = (b) => b.children.filter((c) => c.isBone), dBelow = (b) => kids(b).reduce((m, c) => Math.max(m, 1 + dBelow(c)), 0);
+  const val = new Map(bones.map((b) => [b, lat(b)])), ys = bones.map((b) => b.getWorldPosition(new THREE.Vector3()).y), ymin = Math.min(...ys), ymax = Math.max(...ys);
+  const sorted = [...val.values()].sort((a, b) => a - b), mid = sorted[sorted.length >> 1], out = {};
+  for (const side of missing) {
+    const sg = side === 'L' ? 1 : -1, cand = bones.filter((b) => (val.get(b) - mid) * sg > 0.05 * (ymax - ymin) && b.getWorldPosition(new THREE.Vector3()).y > ymin + 0.35 * (ymax - ymin));
+    let hand = cand.filter((b) => kids(b).length >= 3 && kids(b).filter((c) => dBelow(c) >= 1).length >= 3).sort((a, b) => Math.abs(val.get(b) - mid) - Math.abs(val.get(a) - mid))[0];
+    if (!hand) {   // hand without finger bones: the outermost bone, climbed out of any finger chain
+      const tip = cand.filter((b) => !kids(b).length).sort((a, b) => Math.abs(val.get(b) - mid) - Math.abs(val.get(a) - mid))[0]; if (!tip) continue; hand = tip;
+    }
+    let fore = hand.parent, hops = 0; while (fore && JUNK.test(fore.name.toLowerCase()) && hops++ < 3) fore = fore.parent;
+    let upper = fore && fore.parent; hops = 0; while (upper && JUNK.test(upper.name.toLowerCase()) && hops++ < 3) upper = upper.parent;
+    if (!fore || !upper || !fore.isBone || !upper.isBone || upper === hand) continue;
+    out[side] = { upper, fore, hand, fingers: {} };
+  }
+  return out;
+}
+
+export function findRig(root, lat) {
   const c = {}; let head = null; const names = [];
   root.traverse((o) => {
     if (o === root) return; if (o.isBone) names.push(o.name);
@@ -54,18 +76,20 @@ export function findRig(root) {
     }
     arms[s] = { upper, fore, hand, fingers };
   }
+  const missing = ['L', 'R'].filter((s) => !arms[s]);
+  if (missing.length && lat) { try { const st = structuralArms(root, lat, missing); for (const s of Object.keys(st)) arms[s] = st[s]; if (Object.keys(st).length) console.info('[anim] arms found from the skeleton shape (bone names were unusual):', Object.keys(st).join('+')); } catch (e) { console.warn('[anim] structural arm search failed', e); } }
   return { arms, head, boneNames: names };
 }
 
 // ------------------------------------------------------------------ the animator
 export function createAnimator({ pivot, root, holder, H, say = () => {}, label = 'IRON MAN', fingers = 1, back = 0 }) {
   pivot.updateMatrixWorld(true);
-  const rig = findRig(root), L = [], used = Object.keys(rig.arms);
-  const mode = used.length ? 'rig' : 'holo';
   const piv = new THREE.Matrix4().copy(pivot.matrixWorld).invert();
   const toPivot = (o, v) => o.getWorldPosition(v).applyMatrix4(piv);
   // character frame inside the pivot: facing = where holder's +Z points
   const F = V(0, 0, 1).applyQuaternion(pivot.quaternion.clone().invert()).normalize(), U = V(0, 1, 0), Lf = V().crossVectors(U, F).normalize();
+  const rig = findRig(root, (o) => toPivot(o, V()).dot(Lf)), L = [], used = Object.keys(rig.arms);
+  const mode = used.length ? 'rig' : 'holo';
   const at = (l, u, f) => V().addScaledVector(Lf, l).addScaledVector(U, u).addScaledVector(F, f);
   const wq = (o, out) => o.getWorldQuaternion(out);
   const pq = new THREE.Quaternion(), tq = new THREE.Quaternion(), tq2 = new THREE.Quaternion();
@@ -80,6 +104,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     d.dirU = E.clone().sub(S).normalize(); d.dirF = W.clone().sub(E).normalize();
     const q0 = (o) => wq(o, new THREE.Quaternion()).premultiply(pivInvQ());
     d.qU = q0(a.upper); d.qF = q0(a.fore); d.qH = q0(a.hand);
+    d.rest = { u: a.upper.quaternion.clone(), f: a.fore.quaternion.clone(), h: a.hand.quaternion.clone() };   // the relaxed pose, remembered once, to come back to
     // hand direction (towards the knuckles) and palm side
     const kn = [a.fingers.middle, a.fingers.index, a.fingers.ring, a.fingers.pinky].filter(Boolean).map((c) => toPivot(c[0], V()));
     d.dirH = kn.length ? kn.reduce((p, c) => p.add(c), V()).multiplyScalar(1 / kn.length).sub(W).normalize() : d.dirF.clone();
@@ -251,7 +276,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
   };
   const ax = V(), cur = V(), tmpQ = new THREE.Quaternion();
   const solveArm = (d, T, p, w) => {
-    const keepE = d.a.fore.quaternion.clone(), keepU = d.a.upper.quaternion.clone(), keepH = d.a.hand.quaternion.clone();
+    const keepE = d.rest.f, keepU = d.rest.u, keepH = d.rest.h; d.dirty = true;   // blend back towards the RELAXED pose (not the last pose: that left the hands stuck after a gesture)
     const Sl = pivot.worldToLocal(d.a.upper.getWorldPosition(V())), sh = Sl.sub(d.S); d = { ...d, S: d.S.clone().add(sh) }; if (!p.abs) T = T.clone().add(sh);   // follow the live shoulder (torso lean / breathing / clips)
     const to = T.clone().sub(d.S), dist = to.length(), u = to.normalize(), max = (d.L1 + d.L2) * 0.998, min = Math.abs(d.L1 - d.L2) * 1.002 + 1e-4, dc = clamp(dist, min, max);
     const a = (d.L1 * d.L1 - d.L2 * d.L2 + dc * dc) / (2 * dc), h = Math.sqrt(Math.max(0, d.L1 * d.L1 - a * a));
@@ -293,6 +318,8 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     }
   };
   const holoHand = (g, T, p, w, curl) => {
+    g.visible = false; return;   // no fake glowing hands any more
+    // eslint-disable-next-line no-unreachable
     g.visible = w > 0.02; if (!g.visible) return;
     const z = p.dir.clone().normalize(), y = p.palm.clone().multiplyScalar(-1).addScaledVector(z, p.palm.dot(z)).normalize(), x = V().crossVectors(y, z).normalize();
     g.position.copy(T); g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
@@ -335,7 +362,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     if (mode === 'rig') {
       pivot.updateMatrixWorld(true);
       for (const s of used) {
-        const w = st.w[s]; if (w < 0.01) { st.sm[s] = null; continue; } const p0 = pose(mt, s, t); p0.fcurl = mt === 'type' ? st.tap[s].curl : p0.fcurl || null; const p = glide(s, p0, dt, settled); solveArm(arm[s], p.T, p, ease(clamp(w, 0, 1)));
+        const w = st.w[s]; if (w < 0.01) { st.sm[s] = null; const dd = arm[s]; if (dd.dirty) { dd.dirty = false; dd.a.upper.quaternion.copy(dd.rest.u); dd.a.fore.quaternion.copy(dd.rest.f); dd.a.hand.quaternion.copy(dd.rest.h); for (const f of dd.fing) if (f.bone.userData.restQ) f.bone.quaternion.copy(f.bone.userData.restQ); dd.a.upper.updateWorldMatrix(false, true); } continue; } const p0 = pose(mt, s, t); p0.fcurl = mt === 'type' ? st.tap[s].curl : p0.fcurl || null; const p = glide(s, p0, dt, settled); solveArm(arm[s], p.T, p, ease(clamp(w, 0, 1)));
       }
     } else {
       for (const s of ['L', 'R']) { const w = st.w[s], p0 = pose(mt === 'idle' ? 'present' : mt, s, t); p0.fcurl = mt === 'type' ? st.tap[s].curl : p0.fcurl || null; const p = glide(s, p0, dt, settled); holoHand(holo[s], p.T || tmpT, p, w, p.curl); }
