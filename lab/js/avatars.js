@@ -76,8 +76,9 @@ const turn = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 export function createAvatars({ renderer, lab, command, live, director }) {
   const anchors = command.userData.anchors, by = {}, stats = {}, yawOv = param('yaw'), hOv = param('h');
   const note = document.createElement('div');
-  note.style.cssText = 'position:fixed;right:14px;bottom:14px;font:11px Consolas,monospace;letter-spacing:.08em;color:#5d7486;transition:opacity 1s;pointer-events:none;text-align:right;max-width:46vw';
+  note.style.cssText = 'position:fixed;left:14px;bottom:64px;z-index:99999;font:11px Consolas,monospace;letter-spacing:.04em;color:#a9defa;background:rgba(0,10,20,.72);padding:6px 9px;border-radius:4px;transition:opacity 1s;pointer-events:none;text-align:left;max-width:46vw;line-height:1.4';
   document.body.appendChild(note);
+  const rigNotes = [];
   const say = (t, ms) => { note.style.opacity = 1; note.textContent = t; if (ms) setTimeout(() => { note.style.opacity = 0; }, ms); };
   const env = makeEnv(renderer);
   const loader = new GLTFLoader().register((p) => new SpecGlossPlugin(p)).setMeshoptDecoder(MeshoptDecoder).setDRACOLoader(new DRACOLoader().setDecoderPath('vendor/draco/'));
@@ -109,7 +110,8 @@ export function createAvatars({ renderer, lab, command, live, director }) {
     holder.updateWorldMatrix(true, true);
     let anim = null, perf = null;
     try { anim = createAnimator({ pivot, root, holder, H, say, label: AGENT_META[id].name, back: BACK[id] || 0, tune: { ...(cfg.anim || {}), ...(TUNING[id] || {}) } }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
-    catch (e) { console.warn(`[avatar ${id}] hand animation off:`, e); }
+    catch (e) { console.warn(`[avatar ${id}] hand animation off:`, e); rigNotes.push(`${AGENT_META[id].name}: HANDS OFF (${String(e.message || e).slice(0, 80)})`); }
+    if (anim) rigNotes.push(anim.mode === 'rig' ? `${AGENT_META[id].name}: arms ${Object.keys(anim.rig.arms).join('+')}` : `${AGENT_META[id].name}: NO ARMS FOUND, bones: ${anim.rig.boneNames.slice(0, 14).join(', ') || 'none (no skeleton)'}`);
     // stand for the touch screen: a rod from the desk top (or the platform floor) up to the bottom edge of the screen
     if (anim && anim.screen) {
       try {
@@ -149,7 +151,7 @@ export function createAvatars({ renderer, lab, command, live, director }) {
         n++;
       } catch (e) { console.error(`[avatar ${id}] failed to load ${f}:`, e); say(`AVATAR FAILED: ${AGENT_META[id].name} - ${String(e.message || e).slice(0, 90)}`); await new Promise((r) => setTimeout(r, 2500)); }
     }
-    say(`AVATARS ${n}/${IDS.length} READY`, 3500);
+    say(`AVATARS ${n}/${IDS.length} READY  |  ${rigNotes.join('  |  ')}`, 30000);
   })();
 
   return {
@@ -166,7 +168,7 @@ export function createAvatars({ renderer, lab, command, live, director }) {
         if (a.perf) { try { a.perf.update(dt, t, f); } catch (e) { console.error(`[avatar ${id}] head / face animation stopped:`, e); a.perf = null; } }
         if (a.anim) {
           try { if (f && f.gestureKey !== a.gk) { a.gk = f.gestureKey; if (f.gesture) a.anim.play(f.gesture, f.gestureSecs); } a.anim.update(dt, t, v.level); }
-          catch (e) { console.error(`[avatar ${id}] hand animation stopped:`, e); a.anim = null; }
+          catch (e) { console.error(`[avatar ${id}] hand animation stopped:`, e); say(`HANDS ERROR ${AGENT_META[id].name}: ${String(e.message || e).slice(0, 110)}`, 30000); try { a.anim.relax(); } catch (e2) { /* ignore */ } a.anim = null; }
         }
         a.ring.material.color.setHex(v.level ? v.color : IDLE_COLOR); a.ring.material.opacity = v.level ? 0.55 + 0.4 * Math.sin(t * (v.level === 2 ? 8 : 4)) : 0.6;
         a.beam.material.opacity = a.k * (0.1 + 0.05 * Math.sin(t * 5)); a.beam.visible = a.k > 0.01;

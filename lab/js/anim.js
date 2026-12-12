@@ -369,6 +369,9 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     }
   }
   const stop = () => { st.mode = 'idle'; st.until = 0; };
-  return { mode, report: L[0], rig, play, stop, update, pose: st, poseFn: pose, GESTURES: [...BOTH, ...RIGHT, 'idle'], reach: La, keyboard: kb, screen, screenW: Ws, screenH: Hs, arms: arm,
+  const relax = () => {   // put every arm back into its relaxed pose right now
+    for (const s of used) { const dd = arm[s]; if (!dd || !dd.rest) continue; dd.a.upper.quaternion.copy(dd.rest.u); dd.a.fore.quaternion.copy(dd.rest.f); dd.a.hand.quaternion.copy(dd.rest.h); for (const f of dd.fing) if (f.bone.userData.restQ) f.bone.quaternion.copy(f.bone.userData.restQ); dd.a.upper.updateWorldMatrix(false, true); }
+  };
+  return { mode, report: L[0], rig, play, stop, relax, update, pose: st, poseFn: pose, GESTURES: [...BOTH, ...RIGHT, 'idle'], reach: La, keyboard: kb, screen, screenW: Ws, screenH: Hs, arms: arm,
     setAuto: (on) => { st.auto = !!on; }, setAmp: (a) => { st.amp = a; }, get gesture() { return st.mode; } };
 }
