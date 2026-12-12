@@ -15,7 +15,7 @@ const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so 
   ironman: { match: /iron/i, height: 3.2, yaw: 0, anim: { fingers: 0.5, armsDown: { out: 0.24, fwd: 0.04 } } },
   captain: { match: /captain|america/i, height: 3.3, yaw: 0, hide: /thor|hammer|mjolnir/i },  // the supplied file also contains Thor's hammer
   spiderman: { match: /spider/i, height: 3.0, yaw: 0, anim: { fingers: 0.9, armsDown: { out: 0.16, fwd: 0.04 } } },
-  hulk: { match: /hulk/i, height: 4.4, yaw: 0, anim: { handFollow: true, fingers: 0.8, roll: 0.6, bend: 0.35, screenDist: 1.08, screenDrop: 0.34, armsDown: { out: 0.32, fwd: 0.06 } } },   // Hulk's hands stay in their model pose (curling them crushes the mesh); arms nearly straight
+  hulk: { match: /hulk/i, height: 4.4, yaw: 0, anim: { handFollow: true, fingers: 0.8, roll: 0.6, bend: 0.35, screenDist: 1.08, screenDrop: 0.34, handLen: 0.34, armsDown: { out: 0.32, fwd: 0.06 } } },   // Hulk's hands stay in their model pose (curling them crushes the mesh); arms nearly straight
   blackwidow: { match: /widow|natasha/i, height: 3.0, yaw: 0 },
 };
 export const HEIGHTS = Object.fromEntries(Object.entries(CONFIG).map(([k, v]) => [k, v.height]));

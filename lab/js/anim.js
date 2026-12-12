@@ -160,7 +160,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
   const kb = new THREE.Group(); kb.visible = false;   // never added to the scene: the hands use the lab's real keyboard (command.js)
   // The touch screen stands at a FIXED place on the desk (SCREEN_R in layout.js), whatever the hero's size or arm length: it does not depend on the character.
   // The hands simply reach towards it as far as the arms go.
-  const Df = (LAYOUT.SCREEN_R ?? 7.7) - (6.6 - (LAYOUT.GAP ?? 0)), HANDL = 0.22;
+  const Df = (LAYOUT.SCREEN_R ?? 7.7) - (6.6 - (LAYOUT.GAP ?? 0)) + back, HANDL = 0.22;   // + back: a hero slid away from the screen (BACK in layout.js) must see it just as far away, because the screen stays fixed in the room
   const K = at(0, 0.7 * H, Df), Wk = 1.35, Dk = 0.40 * La, COLS = 14, ROWS = 5;
   kb.position.copy(K); kb.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(Lf, U, F));
   const glowMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
@@ -232,7 +232,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     if (name === 'type') {   // each hand taps its own half of the upright touch screen, fingertips just touching it from the hero's side
       const tp = st.tap[s], sx = sd * 0.2 * Ws + tp.x * 0.14 * Ws, sy = (tp.row - 2) * 0.1 * H;
       res.abs = true; res.dir = at(0, 0.08, 1).normalize(); res.palm = at(-sd * 0.2, -1, 0).normalize(); res.curl = 0.32;
-      res.T = K.clone().add(at(sx, sy, -0.03 * La * (1 - tp.env) - 0.004 * La)).addScaledVector(res.dir, -0.24 * La);   // wrist = fingertip minus the length of the hand
+      res.T = K.clone().add(at(sx, sy, -0.03 * La * (1 - tp.env) - 0.004 * La)).addScaledVector(res.dir, -(tune.handLen ?? 0.24) * La);   // wrist = fingertip minus the length of the hand (tune.handLen: Hulk's mesh hands are longer, so his fingertips used to poke through the glass)
     } else if (name === 'wave') {
       const sway = Math.sin(t * 13) * 0.13; res.T = S.clone().add(at(sd * (0.5 + sway) * La, 0.62 * La, 0.28 * La)); res.dir = at(sd * sway * 2, 1, 0.1).normalize(); res.palm = F.clone(); res.pole = at(sd * 0.6, -0.8, -0.2).normalize(); res.curl = 0.05;
     } else if (name === 'think') {
