@@ -111,12 +111,18 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     // hand direction (towards the knuckles) and palm side
     const kn = [a.fingers.middle, a.fingers.index, a.fingers.ring, a.fingers.pinky].filter(Boolean).map((c) => toPivot(c[0], V()));
     d.dirH = kn.length ? kn.reduce((p, c) => p.add(c), V()).multiplyScalar(1 / kn.length).sub(W).normalize() : d.dirF.clone();
+    // Palm direction. Taken from the KNUCKLE LINE (index base to little-finger base) and the finger direction: that works for every hand.
+    // The old thumb-based version failed on models whose thumb bone sits low and behind the knuckles (Iron Man, Spider-Man): the palm came out
+    // 25-50 degrees off and the "corrected" hand ended up with its palm facing forward. ({ palmFrom: 'thumb' } in avatar_tuning.json restores the old way.)
     d.palm = null;
-    if (a.fingers.thumb && a.fingers.middle) {
-      const across = toPivot(a.fingers.thumb[0], V()).sub(toPivot(a.fingers.middle[0], V()));
-      d.palm = V().crossVectors(d.dirH, across).multiplyScalar(sd).normalize();
-      if (d.palm.lengthSq() < 0.5) d.palm = null;
+    const kp = (n) => (a.fingers[n] ? toPivot(a.fingers[n][0], V()) : null), pI = kp('index'), pM = kp('middle'), pR = kp('ring'), pP = kp('pinky'), pT = kp('thumb');
+    let across = null;
+    if (tune.palmFrom !== 'thumb') across = pI && pP ? pI.clone().sub(pP) : pI && pR ? pI.clone().sub(pR) : pM && pP ? pM.clone().sub(pP) : null;
+    if (!across && pT && pM) across = pT.clone().sub(pM);   // no usable knuckle line: fall back to thumb versus middle finger
+    if (across && across.length() > 1e-9) {
+      const cr = V().crossVectors(d.dirH, across); d.palm = cr.lengthSq() > 0.04 * across.lengthSq() ? cr.multiplyScalar(sd).normalize() : null;   // knuckle line almost parallel to the fingers: no reliable palm
     }
+    if (d.palm) console.info(`[anim] ${label} ${s} palm (bind pose): ${d.palm.toArray().map((x) => x.toFixed(2)).join(', ')}`);
     d.fing = [];
     for (const [fname, chain] of Object.entries(a.fingers)) {
       chain.forEach((b, i) => {
@@ -257,7 +263,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
       res.T = mid.clone().add(at(sd * (0.02 + 0.14 * c) * La, -0.05 * La, 0.55 * La)); res.dir = at(0, 0.5, 1).normalize(); res.palm = at(-sd, 0, 0); res.pole = at(sd * 0.7, -1, -0.2).normalize(); res.curl = 0.1;
     } else if (name === 'relax') {   // arms hanging down at the sides, elbows softly bent, fingers loose (the resting pose of T-pose models)
       const o = REL ? REL.out : 0.2, f = REL ? REL.fwd : 0.04;
-      res.T = S.clone().add(at(sd * o * La, -0.93 * La, f * La)); res.dir = at(sd * 0.08, -1, 0.12).normalize(); res.palm = at(-sd, 0, 0); res.pole = at(sd * 0.5, -0.1, -1).normalize(); res.curl = 0.25;
+      res.T = S.clone().add(at(sd * o * La, -0.93 * La, f * La)); res.dir = at(sd * 0.08, -1, 0.12).normalize(); res.palm = at(-sd, 0, -0.1).normalize(); res.pole = at(sd * 0.5, -0.1, -1).normalize(); res.curl = 0.25; res.fcurl = [0.15, 0.2, 0.27, 0.34, 0.42];   // palm to the thigh, fingers loosely curled index -> little finger
     } else {   // present: both palms open, offering
       res.T = S.clone().add(at(sd * 0.32 * La, -0.34 * La + 0.04 * La * Math.sin(t * 2.6), 0.7 * La)); res.dir = F.clone(); res.palm = U.clone(); res.curl = 0.05;
     }
@@ -327,7 +333,7 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
   const mixPose = (a, b, k, d) => {   // k = 0 -> relaxed pose a, k = 1 -> gesture pose b
     const abs = !!b.abs, Ta = a.T.clone(); if (abs) Ta.add(liveShift(d));
     const mv = (x, y) => { const v = x.clone().lerp(y, k); return v.lengthSq() < 1e-4 ? y.clone() : v.normalize(); };
-    return { T: Ta.lerp(b.T, k), abs, dir: mv(a.dir, b.dir), palm: mv(a.palm, b.palm), pole: mv(a.pole, b.pole), curl: a.curl + (b.curl - a.curl) * k, fcurl: b.fcurl ? b.fcurl.map((c) => a.curl + (c - a.curl) * k) : null };
+    return { T: Ta.lerp(b.T, k), abs, dir: mv(a.dir, b.dir), palm: mv(a.palm, b.palm), pole: mv(a.pole, b.pole), curl: a.curl + (b.curl - a.curl) * k, fcurl: (a.fcurl || b.fcurl) ? [0, 1, 2, 3, 4].map((i) => { const ca = a.fcurl ? a.fcurl[i] : a.curl, cb = b.fcurl ? b.fcurl[i] : b.curl; return ca + (cb - ca) * k; }) : null };
   };
   const holoHand = (g, T, p, w, curl) => {
     g.visible = false; return;   // no fake glowing hands any more

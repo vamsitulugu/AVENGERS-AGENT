@@ -12,9 +12,9 @@ import { BACK, DESK } from './layout.js';
 // They never walk anywhere: when their agent is chosen / working their floor ring and a light beam switch on in the agent colour.
 // Tuning without editing code: open the lab with ?yaw=ironman:180,hulk:90 (turn a model) and/or ?h=hulk:2.8 (height in metres).
 const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so the characters read clearly from the wide shot
-  ironman: { match: /iron/i, height: 3.2, yaw: 0, anim: { fingers: 0.15, armsDown: { out: 0.24, fwd: 0.04 } } },
+  ironman: { match: /iron/i, height: 3.2, yaw: 0, anim: { fingers: 0.5, armsDown: { out: 0.24, fwd: 0.04 } } },
   captain: { match: /captain|america/i, height: 3.3, yaw: 0, hide: /thor|hammer|mjolnir/i },  // the supplied file also contains Thor's hammer
-  spiderman: { match: /spider/i, height: 3.0, yaw: 0, anim: { fingers: 0.3, armsDown: { out: 0.16, fwd: 0.04 } } },
+  spiderman: { match: /spider/i, height: 3.0, yaw: 0, anim: { fingers: 0.9, armsDown: { out: 0.16, fwd: 0.04 } } },
   hulk: { match: /hulk/i, height: 4.4, yaw: 0, anim: { fingers: 0, roll: 0.6, bend: 0.35, screenDist: 1.08, screenDrop: 0.34, armsDown: { out: 0.32, fwd: 0.06 } } },   // Hulk's hands stay in their model pose (curling them crushes the mesh); arms nearly straight
   blackwidow: { match: /widow|natasha/i, height: 3.0, yaw: 0 },
 };
