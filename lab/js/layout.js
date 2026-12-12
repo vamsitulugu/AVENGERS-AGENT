@@ -1,7 +1,7 @@
 // Shared layout constants (metres, in the platform's frame).
 // GAP = how far the whole team is pulled BACK (towards the middle of the platform) from the original radius of 6.6 m. Bigger = heroes further from the desk and screens.
 export const GAP = 0.8;
-export const BACK = { ironman: 0, captain: 0, spiderman: 0, hulk: 0.5, blackwidow: 0 };
+export const BACK = { ironman: 0, captain: 0, spiderman: 0, hulk: 0.84, blackwidow: 0 };
 // SCREEN_R = the fixed distance of every touch screen from the middle of the platform (the desk runs from 6.5 to 8.6). Bigger = screens further from the heroes.
 // It does not depend on the characters at all. The hands reach towards it as far as the arms go.
 export const SCREEN_R = 7.7;

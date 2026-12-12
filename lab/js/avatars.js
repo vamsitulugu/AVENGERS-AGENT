@@ -111,6 +111,7 @@ export function createAvatars({ renderer, lab, command, live, director }) {
     let anim = null, perf = null;
     try { anim = createAnimator({ pivot, root, holder, H, say, label: AGENT_META[id].name, back: BACK[id] || 0, tune: { ...(cfg.anim || {}), ...(TUNING[id] || {}), breath: !mixer } }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
     catch (e) { console.warn(`[avatar ${id}] hand animation off:`, e); rigNotes.push(`${AGENT_META[id].name}: HANDS OFF (${String(e.message || e).slice(0, 80)})`); }
+    if (BACK[id]) rigNotes.push(`${AGENT_META[id].name}: BACK ${BACK[id]} m`);   // proof in the bottom-left note that the new layout.js was loaded
     if (anim) rigNotes.push(anim.mode === 'rig' ? `${AGENT_META[id].name}: arms ${Object.keys(anim.rig.arms).join('+')}` : `${AGENT_META[id].name}: NO ARMS FOUND, bones: ${anim.rig.boneNames.slice(0, 14).join(', ') || 'none (no skeleton)'}`);
     // stand for the touch screen: a rod from the desk top (or the platform floor) up to the bottom edge of the screen
     if (anim && anim.screen) {
