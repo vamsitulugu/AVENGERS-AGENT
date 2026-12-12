@@ -21,9 +21,10 @@ export function classify(name) {
     let m = x.match(/^(l|r)(hand|arm|forearm|upperarm|lowerarm|clavicle|shoulder|thumb|index|middle|ring|pinky)/) || x.match(/^(?:hand|arm|forearm|upperarm|lowerarm|clavicle|shoulder)(l|r)$/);
     if (m) { side = m[1] === 'l' ? 'L' : 'R'; break; }
   }
-  const finger = j.match(/(thumb|index|middle|ring|pinky|pinkie|little)/);
+  let finger = j.match(/(thumb|index|middle|ring|pinky|pinkie|little)/), bip = null;
+  if (!finger) for (const x of t) { const m = x.match(/^finger(\d)\d?$/); if (m && +m[1] <= 4) { bip = ['thumb', 'index', 'middle', 'ring', 'pinky'][+m[1]]; finger = [bip, bip]; break; } }   // 3ds Max Biped: Finger0 = thumb ... Finger4 = little finger, Finger01 = its second joint
   if (!side) return t.includes('head') ? { kind: 'head' } : t.includes('neck') ? { kind: 'neck' } : null;
-  if (finger && t.some((x) => /^(thumb|index|middle|ring|pinky|pinkie|little)\d*$/.test(x) || /^l?r?(thumb|index|middle|ring|pinky)/.test(x))) return { side, kind: 'finger', finger: finger[1].replace('pinkie', 'pinky').replace('little', 'pinky') };
+  if (finger && (bip || t.some((x) => /^(thumb|index|middle|ring|pinky|pinkie|little)\d*$/.test(x) || /^l?r?(thumb|index|middle|ring|pinky)/.test(x)))) return { side, kind: 'finger', finger: finger[1].replace('pinkie', 'pinky').replace('little', 'pinky') };
   if (t.some((x) => x === 'hand' || x === 'wrist' || /^hand\d*$/.test(x) || /^[lr]hand$/.test(x))) return { side, kind: 'hand' };
   if (/forearm|lowerarm/.test(j) || (t.includes('fore') && t.includes('arm')) || (t.includes('lower') && t.includes('arm'))) return { side, kind: 'fore' };
   if (/upperarm|uparm/.test(j) || (t.includes('upper') && t.includes('arm')) || t.some((x) => /^(arm\d*|[lr]arm)$/.test(x))) return { side, kind: 'upper' };
@@ -130,6 +131,11 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
         let dir = next ? next.sub(p0).normalize() : (d.fing.length && d.fing[d.fing.length - 1].chain === fname ? d.fing[d.fing.length - 1].dir.clone() : d.dirH.clone());
         d.fing.push({ bone: b, chain: fname, i, dir, thumb: fname === 'thumb' });
       });
+    }
+    d.twist = [];
+    if (tune.handFollow) {
+      for (const f of d.fing) f.bone.userData.restQ ||= f.bone.quaternion.clone();   // bind pose = open hand, captured before any clip runs
+      for (const tw of a.upper.children.filter((c) => c.isBone && /fore\s*twist|(fore|lower)\s*arm\s*twist/i.test(c.name))) { a.fore.attach(tw); tw.userData.rp = tw.position.clone(); tw.userData.rq = tw.quaternion.clone(); d.twist.push(tw); }
     }
     arm[s] = d;
   }
@@ -297,9 +303,19 @@ export function createAnimator({ pivot, root, holder, H, say = () => {}, label =
     const dirU = E.clone().sub(d.S).normalize(), dirF = Wp.clone().sub(E).normalize();
     const fU = new THREE.Quaternion().setFromUnitVectors(d.dirU, dirU).multiply(d.qU); setWorld(d.a.upper, fU);
     const fF = new THREE.Quaternion().setFromUnitVectors(d.dirF, dirF).multiply(d.qF); setWorld(d.a.fore, fF);
-    if (tune.handFollow) {   // heavy-mesh models (Hulk): the hand and fingers stay exactly in their model pose and simply ride on the forearm (no wrist twist, no finger curl = nothing to crush)
-      d.a.hand.quaternion.copy(d.rest.h); for (const f of d.fing) if (f.bone.userData.restQ) f.bone.quaternion.copy(f.bone.userData.restQ);
-      d.a.hand.updateWorldMatrix(false, true); return;
+    if (tune.handFollow) {   // heavy-mesh models (Hulk): the hand rides rigidly on the forearm (no wrist twist); the fingers are reset to the model's open hand (his idle clip clenches fists) and then curled loosely
+      d.a.hand.quaternion.copy(d.rest.h); d.a.hand.updateWorldMatrix(false, true);
+      for (const tw of d.twist) { tw.position.copy(tw.userData.rp); tw.quaternion.copy(tw.userData.rq); tw.updateWorldMatrix(false, true); }   // forearm twist bones follow the forearm (they used to stay behind on the upper arm = crushed forearm)
+      const fH0 = wq(d.a.hand, new THREE.Quaternion()).premultiply(pivInvQ()), hs0 = fH0.clone().multiply(d.qH.clone().invert());
+      for (const f of d.fing) {
+        f.bone.quaternion.copy(f.bone.userData.restQ); f.bone.updateWorldMatrix(false, true);
+        if (!(fingerK && d.palm)) continue;
+        const c = (p.fcurl ? p.fcurl[['thumb', 'index', 'middle', 'ring', 'pinky'].indexOf(f.chain)] : p.curl) ?? p.curl, ang = fingerK * c * (f.thumb ? 0.55 : 1);
+        ax.crossVectors(f.dir, d.palm).normalize().applyQuaternion(hs0);
+        f.bone.parent.updateWorldMatrix(true, false); wq(f.bone.parent, tq).premultiply(pivInvQ()); tq2.setFromAxisAngle(ax, ang);
+        f.bone.quaternion.copy(tq.clone().invert().multiply(tq2).multiply(tq).multiply(f.bone.userData.restQ)); f.bone.updateWorldMatrix(false, true);
+      }
+      return;
     }
     // hand: point along p.dir, then roll so the palm faces p.palm
     const sw = new THREE.Quaternion().setFromUnitVectors(d.dirH, p.dir);
