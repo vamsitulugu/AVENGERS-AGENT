@@ -49,7 +49,7 @@ def create_app(token=None, engine=None):
 
     @app.get("/v1/health")
     def health():
-        return {"ok": True, "version": VERSION, "stopped": eng.stop_flag}
+        return {"ok": True, "version": VERSION, "stopped": eng.stop_flag, "names": sorted(eng.registry)}
 
     @app.get("/v1/actions", dependencies=[Depends(auth)])
     def list_actions():

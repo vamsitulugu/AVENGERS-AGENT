@@ -2320,8 +2320,14 @@ def brain_call(messages, schema=None):
     global _CLOUD_USED
     try:
         from team import cloud_brain
-        if cloud_brain.enabled():
-            msg = cloud_brain.chat(messages, schema)
+        if cloud_brain.configs():
+            msg = cloud_brain.chat(messages, schema) if cloud_brain.enabled() else None
+            if msg is None:   # a per-minute limit lasts seconds: waiting keeps the strong model on the job instead of the weak local one
+                w = cloud_brain.soonest_wait()
+                if w is not None and 0 < w <= 25:
+                    print(paint(f"  [Brain] hosted models are busy ({cloud_brain.problems()}). Waiting {w:.0f}s for the next free one...", "90"))
+                    time.sleep(w + 0.5)
+                    msg = cloud_brain.chat(messages, schema)
             if msg is not None:
                 used = cloud_brain._state["used"]
                 if used != _CLOUD_USED:
@@ -2330,7 +2336,7 @@ def brain_call(messages, schema=None):
                 return msg
         if cloud_brain.configs() and _CLOUD_USED != "local":
             _CLOUD_USED = "local"
-            print(paint(f"  [Brain] hosted models are out for now ({cloud_brain._state['last_error']}): using the local model", "90"))
+            print(paint(f"  [Brain] hosted models are out for now ({cloud_brain.problems()}): using the local model", "90"))
     except Exception:
         pass
     return call_model(messages, schema, model=BRAIN_MODEL)
