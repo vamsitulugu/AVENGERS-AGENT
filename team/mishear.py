@@ -27,7 +27,9 @@ def fix_misheard(text):
 _REQ_START = (r"(?:is|are|was|do|does|did|can|could|will|would|should|what|what's|whats|where|when|who|why|how|which|"
               r"please|open|close|find|search|show|tell|check|create|make|add|list|read|write|play|start|run|launch|send|set|"
               r"remind|copy|move|rename|look|get|give|take|turn|explain|summari[sz]e|translate|delete|remove|organi[sz]e|"
-              r"type|save|click|press|scroll|switch|download|change|edit|paste|select|print|increase|decrease)")
+              r"type|save|click|press|scroll|switch|download|change|edit|paste|select|print|increase|decrease|"
+              r"i need|i want|i would like|i'd like|i wanna|i have to|i am trying|i'm trying|help|let's|lets|tell me|hey|hi|hello|good morning|"
+              r"is there|there is|there are|go|stop|wait|continue|again|repeat|try|use|show me|listen)")
 
 
 def looks_like_request(text):

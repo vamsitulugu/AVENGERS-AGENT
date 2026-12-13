@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from team import interrupt
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-AWAKE_SECONDS = float(os.environ.get("AVENGERS_AWAKE", "60"))  # after an answer you can keep talking without saying "Hey Avengers"
+AWAKE_SECONDS = float(os.environ.get("AVENGERS_AWAKE", "180"))  # after an answer you can keep talking without saying "Hey Avengers"
 LABELS = ("IRON_MAN", "CAPTAIN", "SPIDER_MAN", "HULK", "BLACK_WIDOW", "CHAT")
 CONSOLE_LEN = 400      # chat rows kept
 ROW_MAX = 4000         # characters kept per row
@@ -679,11 +679,15 @@ class Backend:
             from team.mishear import is_command, looks_like_request
             # a long job must not put the heroes to sleep: you are still in the conversation while they work or talk
             if not (called or m.voice_rules.waiting() or self.busy or self.speaking or time.time() < self.awake_until):
-                if is_command(heard):
+                if is_command(heard) or (len(heard.split()) >= 3 and time.time() - getattr(self, "_hint_at", 0) > 15):
+                    self._hint_at = time.time()
                     self.note(f"  (not called yet: say 'Hey Avengers' or a hero's name first. Heard: {heard[:60]})")
                 return None
             anything = os.environ.get("AVENGERS_OPEN_MIC", "0") == "1" and len(heard.split()) >= 3  # opt-in: no chatter filter
-            if not (called or anything or m.voice_rules.waiting() or is_command(heard) or looks_like_request(heard)
+            # you are in the conversation (called, or spoke to them within the awake time): any sentence of 2+ words is for them;
+            # the strict filter only applies while a hero is talking (their own voice) and nobody called one
+            talking_now = (time.time() < self.awake_until or self.busy) and not self.speaking and len(heard.split()) >= 2
+            if not (called or anything or talking_now or m.voice_rules.waiting() or is_command(heard) or looks_like_request(heard)
                     or re.match(r"\W*(?:gather|assemble|yes|no|in the (?:morning|evening)|at night)\b", heard, re.I)):
                 self.note(f"  (ignored, not a command: {heard[:60]})")  # chatter never reaches the AI model
                 return None
