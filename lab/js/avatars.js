@@ -80,7 +80,8 @@ export function createAvatars({ renderer, lab, command, live, director }) {
   note.style.cssText = 'position:fixed;left:14px;bottom:64px;z-index:99999;font:11px Consolas,monospace;letter-spacing:.04em;color:#a9defa;background:rgba(0,10,20,.72);padding:6px 9px;border-radius:4px;transition:opacity 1s;pointer-events:none;text-align:left;max-width:46vw;line-height:1.4';
   document.body.appendChild(note);
   const rigNotes = [];
-  const say = (t, ms) => { note.style.opacity = 1; note.textContent = t; if (ms) setTimeout(() => { note.style.opacity = 0; }, ms); };
+  note.style.opacity = 0;   // phase 22: the status box only shows real errors; loading/READY text goes to the console
+  const say = (t, ms) => { if (!/FAIL|ERROR|NO AVATAR/i.test(t)) { console.info('[avatars]', t); return; } note.style.opacity = 1; note.textContent = t; setTimeout(() => { note.style.opacity = 0; }, ms || 8000); };
   const env = makeEnv(renderer);
   const loader = new GLTFLoader().register((p) => new SpecGlossPlugin(p)).setMeshoptDecoder(MeshoptDecoder).setDRACOLoader(new DRACOLoader().setDecoderPath('vendor/draco/'));
   lab.updateMatrixWorld(true);

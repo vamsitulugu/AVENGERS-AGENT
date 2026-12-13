@@ -143,3 +143,83 @@ header .brand{height:86px;width:auto;margin-left:-10px;-webkit-mask-image:linear
 .steps>summary::before{content:"\25B8  "}.steps[open]>summary::before{content:"\25BE  "}
 .steps>summary:hover{color:#b8c8e0}
 .steps .m{font-size:12px;opacity:.9}
+
+/* ===== phase 17: black + gray glass chat panel (right side only, header and 3D lab untouched) ===== */
+#panel{background:#000;color:#fff}
+#panel::before{background:#000;border:1px solid #ffffff1f;box-shadow:none}
+#panel button{background:#ffffff0f;color:#f2f2f2;border:1px solid #ffffff24}
+#panel button:hover,#panel button:focus-visible{border-color:#ffffff66;background:#ffffff1a}
+/* left menu rail */
+#panel nav{background:#0b0b0b;border:1px solid #ffffff1f}
+#panel nav:hover,#panel nav:has(:focus-visible){background:#101010f2;border-color:#ffffff40;box-shadow:0 0 0 1px #ffffff14,18px 0 44px #000d;backdrop-filter:blur(14px)}
+#panel nav button{background:none;border-color:transparent;color:#c4c4c4}
+#panel nav button:hover{background:#ffffff14;border-color:#ffffff26;color:#fff}
+#panel nav button.on{background:linear-gradient(#ffffff2b,#ffffff14);border-color:#ffffff40;box-shadow:inset 3px 0 #fff,0 0 0 transparent;color:#fff}
+#panel nav hr{border-top-color:#ffffff1f}
+#panel nav .danger{background:linear-gradient(#7a1a22,#3d0a10);border-color:#ff4d5980;box-shadow:none;color:#ffd9dc}
+/* chat area */
+#panel section{background:#000;border:1px solid #ffffff1f}
+.bar{background:none;border-left:4px solid #ffffff59}
+#log{color:#fff;scrollbar-color:#3a3a3a transparent;scrollbar-width:thin}
+.m.agent{color:#fff}
+.m.dim{color:#a8a8a8}
+.m.you{background:#2f2f2f;color:#fff;border:1px solid #ffffff14}
+.m mark{background:#ffffff1f;color:#fff}
+.wave u{background:#bdbdbd}
+/* input, send and mic: gray glass */
+#panel input{background:#ffffff0f;color:#fff;border:1px solid #ffffff29;border-radius:16px}
+#panel input::placeholder{color:#8c8c8c}
+#panel input:focus{outline:0;border-color:#ffffff59;background:#ffffff14}
+#panel .mic,#panel .primary{background:linear-gradient(#ffffff2e,#ffffff12);color:#fff;border:1px solid #ffffff33;box-shadow:inset 0 1px 0 #ffffff33,0 4px 14px #0009;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+#panel .mic:hover,#panel .primary:hover,#panel .mic:focus-visible,#panel .primary:focus-visible{background:linear-gradient(#ffffff3d,#ffffff1c);border-color:#ffffff73}
+#panel .mic:active,#panel .primary:active{background:linear-gradient(#ffffff1a,#ffffff0d)}
+/* hero power cards and chips */
+#panel #log .acard{background:#0a0a0a;border-color:#ffffff1f;border-left-color:var(--c)}
+#panel .acard .role{color:#b8b8b8}
+#panel .acard .powers li{background:#111;border-color:#ffffff1a}
+#panel .acard .powers span{color:#cfcfcf}
+#panel .acard .try em{color:#8c8c8c}
+#panel .acard .chip{background:linear-gradient(#ffffff24,#ffffff0d);border-color:#ffffff2e;color:#f2f2f2;backdrop-filter:blur(8px)}
+.steps{border-left-color:#ffffff29}
+.steps>summary{color:#8c8c8c}
+.steps>summary:hover{color:#d0d0d0}
+
+/* ===== phase 20: soft gray glass boxes (right panel only) ===== */
+#panel{background:#060606}
+#panel::before{background:linear-gradient(160deg,#1c1c1d,#0f0f10 55%,#141415);border:1px solid #ffffff22;box-shadow:inset 0 1px 0 #ffffff1a,0 0 0 1px #000a,0 14px 44px #000c}
+/* menu rail */
+#panel nav{background:linear-gradient(180deg,#1f1f20,#111112);border:1px solid #ffffff21;box-shadow:inset 0 1px 0 #ffffff1a}
+#panel nav:hover,#panel nav:has(:focus-visible){background:linear-gradient(180deg,#242425f5,#131314f5);border-color:#ffffff45}
+#panel nav button.on{background:linear-gradient(#ffffff33,#ffffff14);border-color:#ffffff4d;box-shadow:inset 0 1px 0 #ffffff40,inset 3px 0 #fff}
+/* chat box: gray glass with a soft top-left sheen */
+#panel section{background:linear-gradient(155deg,#ffffff14,transparent 32%),linear-gradient(180deg,#19191a,#101011);border:1px solid #ffffff1f;box-shadow:inset 0 1px 0 #ffffff1f,inset 0 0 70px #ffffff06,0 8px 24px #0008}
+.bar{border-left-color:#ffffff66}
+/* messages as glass boxes */
+.m.agent{margin:8px 0;padding:8px 12px;border:1px solid #ffffff17;border-left:3px solid var(--c,#ffffff66);border-radius:12px;background:linear-gradient(#ffffff12,#ffffff08);box-shadow:inset 0 1px 0 #ffffff14}
+.m.you{background:linear-gradient(#3b3b3d,#2a2a2b);border:1px solid #ffffff26;box-shadow:inset 0 1px 0 #ffffff26,0 4px 12px #0006;border-radius:14px}
+#panel #log .acard{background:linear-gradient(160deg,#202021,#121213);border-color:#ffffff1f;box-shadow:inset 0 1px 0 #ffffff17,0 6px 18px #0007}
+#panel .acard .powers li{background:linear-gradient(#ffffff10,#ffffff08);border-color:#ffffff1a;box-shadow:inset 0 1px 0 #ffffff12}
+#panel .ask{background:#ffffff0a}
+/* input row: gray glass */
+#panel input{background:linear-gradient(#1d1d1e,#131314);border:1px solid #ffffff26;box-shadow:inset 0 1px 0 #ffffff14,inset 0 2px 8px #0006;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+#panel input:focus{background:linear-gradient(#232324,#161617);border-color:#ffffff5c}
+#panel .mic,#panel .primary{background:linear-gradient(#ffffff30,#ffffff0f),#1a1a1b;border:1px solid #ffffff38;box-shadow:inset 0 1px 0 #ffffff3d,0 4px 14px #000a}
+#panel .mic:hover,#panel .primary:hover,#panel .mic:focus-visible,#panel .primary:focus-visible{background:linear-gradient(#ffffff40,#ffffff18),#1f1f20;border-color:#ffffff7a}
+#panel .acard .chip{background:linear-gradient(#ffffff26,#ffffff0d),#161617;border-color:#ffffff33}
+
+/* ===== phase 21: charcoal top banner (globe scene stays blue) ===== */
+#panel header{background:linear-gradient(90deg,#171718,#111214 30%,#0d1119 50%,#111214 70%,#171718);border-top:1px solid #ffffff38;border-bottom:1px solid #ffffff47;box-shadow:0 4px 18px #000a}
+.scene{background:radial-gradient(ellipse 36% 130% at 50% 55%,#1565e05c,transparent 72%)}
+#panel header .card{background:linear-gradient(#ffffff22,#ffffff0b),#151516;border:1px solid #ffffff2e;box-shadow:inset 0 1px 0 #ffffff2e,0 4px 14px #0009;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+#panel header .card b{color:#fff}
+#panel header .card b::before{background:#3ddc84;box-shadow:0 0 10px #3ddc84}
+#panel header .card b.down::before{background:#ff6b6b;box-shadow:0 0 10px #ff6b6b}
+#panel header .card #status{color:#cfcfd2}
+#panel header .round{background:linear-gradient(#ffffff1f,#ffffff0a),#131314;border:1px solid #ffffff33;box-shadow:inset 0 1px 0 #ffffff26}
+#panel header .round:hover,#panel header .round:focus-visible{border-color:#ffffff70}
+
+/* ===== phase 22: one small glass bar holding the lab view buttons (bottom-left of the 3D lab) ===== */
+#bar{left:14px;bottom:14px;display:flex;flex-wrap:wrap;align-items:center;gap:3px;padding:5px;max-width:calc(100vw - clamp(600px,59vw,1200px) - 28px);background:linear-gradient(#ffffff1c,#ffffff0a),#151516e0;border:1px solid #ffffff2e;border-radius:14px;box-shadow:inset 0 1px 0 #ffffff26,0 6px 20px #000a;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+#bar button{background:transparent;color:#cfcfd3;border:1px solid transparent;border-radius:10px;padding:6px 9px;font:inherit;font-size:11px;letter-spacing:.05em;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
+#bar button:hover,#bar button:focus-visible{background:#ffffff1c;border-color:#ffffff38;color:#fff}
+#bar button:active{background:#ffffff2b}
