@@ -148,6 +148,11 @@ def main():
     # A browser dropping a download is normal; do not print its traceback into the chat.
     srv.handle_error = lambda req, addr: None if isinstance(sys.exc_info()[1], ConnectionError) else report(req, addr)
     BACKEND.start()
+    try:   # Phase 12: phone remote (off unless AVENGERS_PHONE=1)
+        from team import phone_remote
+        phone_remote.start(__import__("pathlib").Path.home() / "avengers_data", BACKEND.send)
+    except Exception as e:
+        print(f"  [phone remote skipped: {e}]")
     open_window(url)
     try:
         threading.Event().wait()

@@ -1206,6 +1206,15 @@ if os.environ.get("AVENGERS_VISION", "1") != "0":
         _vision.install(sys.modules[__name__])
     except Exception as _vis_err:  # never stops the agents from starting
         print(f"  [vision not loaded: {_vis_err}]")
+
+# Phase 12: screen eyes (OCR), media (play / exact volume / brightness), WhatsApp + email by voice (ADDED; nothing replaced).
+for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", "media_tools"), ("AVENGERS_MESSAGING", "messaging")):
+    if os.environ.get(_flag, "1") != "0":
+        try:
+            import importlib as _il
+            _il.import_module(f"team.{_mod}").install(sys.modules[__name__])
+        except Exception as _p12_err:  # never stops the agents from starting
+            print(f"  [{_mod} not loaded: {_p12_err}]")
 SMALL_TALK = re.compile(r"^\W*(?:(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please)\W+)*(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please|"
                         r"hi|hello|hey|good|great|nice|cool|fine|i want .{0,25}|i need .{0,25}|can you help.*|help( me)?|"
                         r"how are you.*|what can you do.*|who are you.*|what next|wait)\W*$", re.I)
@@ -1619,6 +1628,13 @@ def fast_command(text):
             return vf
     except Exception as _e:
         print(f"  [vision rules skipped: {_e}]")
+    for _mod, _fn in (("screen_eyes", "screen_fast"), ("media_tools", "media_fast"), ("messaging", "message_fast")):
+        try:   # Phase 12: screen / media / WhatsApp+email phrases are understood by strict rules, never by the model
+            _call = getattr(__import__(f"team.{_mod}", fromlist=[_fn]), _fn)(text)
+            if _call and _call[1] in TOOLS:
+                return [_call]
+        except Exception as _e:
+            print(f"  [{_mod} rules skipped: {_e}]")
     try:   # study / reminder / quiz phrases are understood by strict rules, never by the model
         from team.fast_study import study_fast
         sf = study_fast(text)
