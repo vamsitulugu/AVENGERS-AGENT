@@ -279,12 +279,61 @@ def _dl_target(a):
     folder = paths.safe_path(a.get("folder") or "~/Downloads")
     if folder.exists() and not folder.is_dir():
         raise ActionError(f"that is a file, not a folder: {folder}")
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", unquote(Path(urlparse(url).path).name)).strip(" .")[:120] or "download"
+    name = _clean_name(Path(urlparse(url).path).name)
+    if not Path(name).suffix:   # e.g. sourceforge .../tetris-1.4.0.zip/download : the real name is the segment before
+        for seg in reversed(urlparse(url).path.strip("/").split("/")[:-1]):
+            if Path(seg).suffix:
+                name = _clean_name(seg)
+                break
+    return url, _unique(folder, name)
+
+
+def _clean_name(raw):
+    import re
+    from pathlib import Path
+    from urllib.parse import unquote
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", unquote(Path(str(raw)).name)).strip(" .")[:120] or "download"
+
+
+def _unique(folder, name):
+    from pathlib import Path
     dest, n = folder / name, 1
     while dest.exists():   # never overwrites: a second copy gets (1), (2) ...
         dest = folder / f"{Path(name).stem} ({n}){Path(name).suffix}"
         n += 1
-    return url, dest
+    return dest
+
+
+# Phase 9: a download is only "done" when the bytes match the file type. A web page saved as .zip is a failure, not a success.
+_MAGIC = {".zip": (b"PK\x03\x04", b"PK\x05\x06"), ".jar": (b"PK\x03\x04",), ".apk": (b"PK\x03\x04",), ".docx": (b"PK\x03\x04",),
+          ".xlsx": (b"PK\x03\x04",), ".pptx": (b"PK\x03\x04",), ".exe": (b"MZ",), ".dll": (b"MZ",), ".msi": (b"\xd0\xcf\x11\xe0",),
+          ".pdf": (b"%PDF",), ".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",), ".gif": (b"GIF8",),
+          ".7z": (b"7z\xbc\xaf",), ".gz": (b"\x1f\x8b",), ".rar": (b"Rar!",), ".mp3": (b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")}
+_SNIFF = ((b"PK\x03\x04", ".zip"), (b"MZ", ".exe"), (b"%PDF", ".pdf"), (b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"),
+          (b"7z\xbc\xaf", ".7z"), (b"\x1f\x8b", ".gz"), (b"Rar!", ".rar"))
+_HTML_OK = {".html", ".htm", ".xhtml"}
+
+
+def _looks_html(head):
+    h = head[:2048].lstrip(b"\xef\xbb\xbf \r\n\t").lower()
+    return h.startswith((b"<!doctype html", b"<html", b"<head", b"<?xml")) or b"<html" in h or b"<body" in h
+
+
+def _meta_refresh(page, base):
+    import re
+    from urllib.parse import urljoin
+    m = re.search(rb"http-equiv=[\"']?refresh[\"']?[^>]*?content=[\"'][^\"']*?url=([^\"'>\s]+)", page, re.I) or \
+        re.search(rb"content=[\"'][^\"']*?url=([^\"'>\s]+)[\"'][^>]*?http-equiv=[\"']?refresh", page, re.I)
+    if not m:
+        return None
+    return urljoin(base, m.group(1).decode("utf-8", "replace").replace("&amp;", "&"))
+
+
+def _header_name(resp):
+    import re
+    cd = resp.headers.get("Content-Disposition", "") or ""
+    m = re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", cd, re.I) or re.search(r'filename\s*=\s*"?([^";]+)"?', cd, re.I)
+    return _clean_name(m.group(1)) if m else ""
 
 
 def _d_dl(a):
@@ -307,7 +356,11 @@ def _c_dl(a):
         _d_dl, params=("url", "folder"), check=_c_dl)
 def download_file(a, ctx):
     import urllib.request
+    import zipfile
+    from pathlib import Path
+    from urllib.parse import urlparse
     url, dest = _dl_target(a)
+    folder = dest.parent
 
     class _Hop(urllib.request.HTTPRedirectHandler):   # every redirect is checked again, so a public page can not bounce us to a local one
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -315,29 +368,61 @@ def download_file(a, ctx):
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
     opener = urllib.request.build_opener(_Hop)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 AvengersAgent"})
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    part, total, cap = dest.with_name(dest.name + ".part"), 0, DOWNLOAD_MAX_MB * 1024 * 1024
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+               "Accept": "*/*"}
+    folder.mkdir(parents=True, exist_ok=True)
+    cap, total, part = DOWNLOAD_MAX_MB * 1024 * 1024, 0, None
     try:
-        with opener.open(req, timeout=30) as resp, open(part, "wb") as out:
-            while True:
+        for hop in range(3):   # a download page may point at the real file with a "your download will start" redirect: follow it up to twice
+            resp = opener.open(urllib.request.Request(url, headers=headers), timeout=30)
+            first = resp.read(1024 * 64)
+            final_url = resp.geturl()
+            name = _header_name(resp) or _clean_name(Path(urlparse(final_url).path).name)
+            if not Path(name).suffix:
+                name = dest.name if Path(dest.name).suffix else name
+            ext = Path(name).suffix.lower()
+            if _looks_html(first) and ext not in _HTML_OK:
+                nxt = _meta_refresh(first, final_url)
+                resp.close()
+                if nxt and hop < 2:
+                    url = browser.url_allowed(nxt)
+                    continue
+                raise ActionError("that link returned a web page, not a file (nothing was saved). Find the direct file link (a GitHub release asset, "
+                                  "or the real .zip/.exe URL) and try again, or use a different source")
+            break
+        if not Path(name).suffix:   # still no extension: name it from the file's first bytes
+            for sig, e in _SNIFF:
+                if first.startswith(sig):
+                    name += e
+                    break
+            ext = Path(name).suffix.lower()
+        if ext in _MAGIC and not first.startswith(_MAGIC[ext]):
+            resp.close()
+            raise ActionError(f"the downloaded data is not a real {ext} file (wrong file signature), so nothing was saved")
+        dest = _unique(folder, name)
+        part = dest.with_name(dest.name + ".part")
+        with resp, open(part, "wb") as out:
+            chunk = first
+            while chunk:
                 if ctx.stopped():
                     raise ActionError("stopped by emergency stop")
-                chunk = resp.read(1024 * 256)
-                if not chunk:
-                    break
                 total += len(chunk)
                 if total > cap:
                     raise ActionError(f"the file is bigger than {DOWNLOAD_MAX_MB} MB, so the download was cancelled")
                 out.write(chunk)
+                chunk = resp.read(1024 * 256)
+        if ext in (".zip", ".jar", ".apk", ".docx", ".xlsx", ".pptx") and not zipfile.is_zipfile(part):
+            raise ActionError("the zip file is damaged or incomplete (the download was cut short), so it was not kept")
         part.replace(dest)
     except ActionError:
-        part.unlink(missing_ok=True)
+        if part:
+            part.unlink(missing_ok=True)
         raise
     except Exception as e:
-        part.unlink(missing_ok=True)
+        if part:
+            part.unlink(missing_ok=True)
         raise ActionError(f"download failed: {type(e).__name__}: {str(e)[:150]}")
-    return {"path": str(dest), "bytes": total, "url": url}
+    return {"path": str(dest), "bytes": total, "url": url, "checked": ext.lstrip(".") or "file"}
 
 
 @action("git_status", policy.READ, "git status of a repo folder.", params=('path',))

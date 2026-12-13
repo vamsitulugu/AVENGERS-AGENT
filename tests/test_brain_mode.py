@@ -53,6 +53,12 @@ class Brain(unittest.TestCase):
         self.assertEqual([a[0] for a in actions], ["find_files", "read_file"])
         self.assertTrue(all(a[2] for a in actions))
 
+    def test_a_made_up_prefix_on_a_real_tool_name_is_mapped_to_the_real_tool(self):
+        s = Script(call("repo_browser.find_files", pattern="invoice"), say("Found it."))
+        reply, actions = self.run_with(s)
+        self.assertEqual(self.ran[0][1], "find_files")
+        self.assertTrue(actions[0][2])
+
     def test_it_starts_small_and_more_tools_loads_a_group(self):
         s = Script(call("more_tools", group="study"), call("flashcard_add", front="a", back="b"), say("Done."))
         text = "turn this into something I can revise"

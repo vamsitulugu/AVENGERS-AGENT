@@ -48,7 +48,7 @@ def _fmt(name, r):
             out += f"\nHINT: {res['hint']}"
         return out
     if name == "download_file":
-        return f"Downloaded {res.get('bytes', 0):,} bytes to {res.get('path')}"
+        return f"Downloaded {res.get('bytes', 0):,} bytes to {res.get('path')} (checked: it is a real {res.get('checked', 'file')} file)"
     if name == "screenshot":
         return f"Screenshot saved: {res.get('path')} ({res.get('size')})"
     if name == "ui_inspect":
