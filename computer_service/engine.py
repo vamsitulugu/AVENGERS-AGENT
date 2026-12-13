@@ -20,6 +20,11 @@ KEEP_RECORDS = 300
 
 BASE_KEYS = ("id", "action", "agent", "mission_id", "klass", "decision")
 
+# Autonomy sessions (Phase 7): the person says "you can click and type for 15 minutes". Only these low-risk UI inputs can be
+# granted. Shell commands, file writes/moves and approval gates are NEVER auto-approved, and the never-list still wins.
+GRANTABLE = ("ui_hotkey", "ui_type", "ui_click", "browser_click", "browser_type", "fs_copy")
+GRANT_DEFAULT_MIN, GRANT_MAX_MIN = 15, 60
+
 
 class _Ctx:
     """What a running handler may use: track its processes (for cancel / emergency stop) and report ran-but-failed."""
@@ -72,6 +77,7 @@ class Engine:
         self.running = {}                 # id -> {"ctx", "base", "started"}
         self.records = OrderedDict()      # id -> {"event", "final", "state"}
         self.audit_path = paths.data_dir() / "service_audit.jsonl"
+        self.grants = {}                  # id -> {"id","scope","until","by","created"}
 
     # ------------------------------------------------------------ events, audit, records
     def _event(self, **e):
@@ -156,6 +162,16 @@ class Engine:
         if decision == "never":
             return self._finish(base, "blocked", error=why)
         if decision == "approval":
+            gid = self._session_for(name, args)
+            if gid:
+                if spec.check:
+                    try:
+                        spec.check(args)
+                    except (ActionError, PermissionError) as ex:
+                        return self._finish(base, "failed", error=str(ex))
+                base["approved"], base["decision"] = True, "session"
+                self._audit({**base, "status": "approved", "by": f"session:{gid}", "args": _short(args)})
+                return self._execute(spec, args, base)
             if spec.check:
                 try:   # never ask the user to approve something that cannot work
                     spec.check(args)
@@ -174,6 +190,57 @@ class Engine:
             return {**base, "ok": False, "status": "approval_required", "description": text,
                     "affected": affected, "tags": tags}
         return self._execute(spec, args, base)
+
+    # ------------------------------------------------------------ autonomy sessions
+    def _prune_grants(self):
+        now = time.time()
+        for k in [k for k, g in self.grants.items() if g["until"] <= now]:
+            g = self.grants.pop(k)
+            self._audit({"action": "AUTONOMY_END", "status": "expired", "id": k, "scope": g["scope"]})
+            self._event(kind="grant_ended", id=k)
+
+    def _session_for(self, name, args):
+        """Id of a live session that covers this action, else ''. Risky key combos (delete, close) still ask."""
+        with self._lock:
+            self._prune_grants()
+            if self.stop_flag or name not in GRANTABLE or policy.risk_tags(name, args):
+                return ""
+            for g in self.grants.values():
+                if name in g["scope"]:
+                    return g["id"]
+        return ""
+
+    def grant(self, scope=None, minutes=GRANT_DEFAULT_MIN, by=""):
+        want = [s for s in (scope or GRANTABLE) if s in GRANTABLE]
+        if not want:
+            return {"ok": False, "error": f"nothing grantable in that scope; allowed: {list(GRANTABLE)}"}
+        try:
+            minutes = max(1, min(int(minutes), GRANT_MAX_MIN))
+        except (TypeError, ValueError):
+            minutes = GRANT_DEFAULT_MIN
+        if self.stop_flag:
+            return {"ok": False, "error": "emergency stop is active; call resume first"}
+        g = {"id": uuid.uuid4().hex[:8], "scope": want, "until": time.time() + minutes * 60, "by": by[:40], "created": time.time()}
+        with self._lock:
+            self.grants[g["id"]] = g
+        self._audit({"action": "AUTONOMY_START", "status": "granted", "id": g["id"], "scope": want, "minutes": minutes, "by": by[:40]})
+        self._event(kind="grant_started", id=g["id"], minutes=minutes)
+        return {"ok": True, "id": g["id"], "scope": want, "minutes": minutes}
+
+    def revoke(self, gid=None, by=""):
+        with self._lock:
+            ids = [gid] if gid else list(self.grants)
+            gone = [self.grants.pop(i) for i in ids if i in self.grants]
+        for g in gone:
+            self._audit({"action": "AUTONOMY_END", "status": "revoked", "id": g["id"], "by": by[:40]})
+            self._event(kind="grant_ended", id=g["id"])
+        return {"ok": True, "revoked": len(gone)}
+
+    def list_grants(self):
+        with self._lock:
+            self._prune_grants()
+            now = time.time()
+            return [{"id": g["id"], "scope": g["scope"], "seconds_left": int(g["until"] - now)} for g in self.grants.values()]
 
     def _expire(self):
         now = time.time()
@@ -297,6 +364,7 @@ class Engine:
             self.pending.clear()
             runs = list(self.running.values())
             procs = list(self._procs)
+        self.revoke(by="stop")   # an emergency stop also ends every autonomy session
         for p in pend:
             self._finish_pending(p, "stopped", "emergency stop", by="stop")
         for r in runs:

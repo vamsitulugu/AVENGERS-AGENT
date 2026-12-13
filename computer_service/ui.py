@@ -91,3 +91,169 @@ def ui_click(window_title, name="", automation_id="", control_type=""):
         c.Click(simulateMove=False)
         how = "click"
     return {"clicked": describe_control(c), "how": how}
+
+
+# ------------------------------------------------------------------ Phase 7: keyboard, typing, scrolling, focus, media
+# pyautogui and the Windows foreground-window calls are only touched inside these functions, so tests can replace them.
+import ctypes
+import sys
+
+from . import policy
+
+MAX_TYPE = 2000
+
+
+def _pag():
+    try:
+        import pyautogui
+        pyautogui.FAILSAFE = True    # mouse in a screen corner aborts, as an extra safety net
+        pyautogui.PAUSE = 0.02
+        return pyautogui
+    except Exception:
+        raise ActionError("keyboard control is not available here (needs Windows and: pip install pyautogui).")
+
+
+def foreground_title():
+    """Title of the window that has the focus right now ('' if unknown)."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        u = ctypes.windll.user32
+        h = u.GetForegroundWindow()
+        n = u.GetWindowTextLengthW(h)
+        buf = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(h, buf, n + 1)
+        return buf.value
+    except Exception:
+        return ""
+
+
+def _foreground_center():
+    try:
+        class R(ctypes.Structure):
+            _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long), ("r", ctypes.c_long), ("b", ctypes.c_long)]
+        u = ctypes.windll.user32
+        r = R()
+        u.GetWindowRect(u.GetForegroundWindow(), ctypes.byref(r))
+        return (r.l + r.r) // 2, (r.t + r.b) // 2
+    except Exception:
+        return None
+
+
+def guard_foreground(title=None):
+    """Refuse to send keys or text into a shell, admin tool or security prompt."""
+    t = foreground_title() if title is None else title
+    if policy.window_blocked(t):
+        raise ActionError(f"the active window '{t[:50]}' is a system tool; keys and typing are not sent there")
+    return t
+
+
+def check_hotkey(a):
+    norm = policy.normalise_keys(a.get("keys", ""))
+    why = policy.key_never(norm)
+    if why:
+        raise ActionError(why)
+    return norm
+
+
+def check_type(a):
+    txt = str(a.get("text", ""))
+    if not txt.strip():
+        raise ActionError("nothing to type")
+    if len(txt) > MAX_TYPE:
+        raise ActionError(f"too long to type in one go ({len(txt)} characters, limit {MAX_TYPE})")
+
+
+def ui_hotkey(keys):
+    norm = check_hotkey({"keys": keys})
+    title = guard_foreground()
+    _pag().hotkey(*norm.split("+"))
+    return {"sent": norm, "window": title[:80]}
+
+
+def ui_type(text, window_title="", pag=None, clip=None):
+    """Type into the active window (or focus `window_title` first). Plain text is typed key by key;
+    anything with non-ASCII letters (Telugu, accents) is pasted through the clipboard, which is restored afterwards."""
+    check_type({"text": text})
+    if window_title:
+        focus_window(window_title)
+    title = guard_foreground()
+    pag = pag or _pag()
+    text = str(text)
+    if text.isascii():
+        pag.write(text, interval=0.005)
+        how = "typed"
+    else:
+        clip = clip or _Clipboard()
+        old = clip.get()
+        clip.set(text)
+        try:
+            pag.hotkey("ctrl", "v")
+        finally:
+            clip.set(old or "")
+        how = "pasted"
+    return {"how": how, "characters": len(text), "window": title[:80]}
+
+
+class _Clipboard:
+    """Text clipboard through tkinter (standard library, handles Unicode)."""
+    def _root(self):
+        import tkinter
+        r = tkinter.Tk()
+        r.withdraw()
+        return r
+
+    def get(self):
+        r = self._root()
+        try:
+            return r.clipboard_get()
+        except Exception:
+            return ""
+        finally:
+            r.destroy()
+
+    def set(self, text):
+        r = self._root()
+        try:
+            r.clipboard_clear()
+            r.clipboard_append(text)
+            r.update()
+        finally:
+            r.destroy()
+
+
+def ui_scroll(direction="down", amount=5, pag=None):
+    """Scroll the window that has the focus (the mouse is moved to its centre first)."""
+    d = str(direction or "down").lower()
+    if d not in ("up", "down", "top", "bottom"):
+        raise ActionError("direction must be up, down, top or bottom")
+    guard_foreground()
+    pag = pag or _pag()
+    c = _foreground_center()
+    if c:
+        pag.moveTo(*c)
+    if d in ("top", "bottom"):
+        pag.hotkey("ctrl", "home" if d == "top" else "end")
+        return {"scrolled": d}
+    n = max(1, min(int(amount or 5), 30))
+    pag.scroll(n * 120 if d == "up" else -n * 120)
+    return {"scrolled": d, "notches": n}
+
+
+def focus_window(window_title):
+    w = find_window(window_title)
+    if policy.window_blocked(str(w.Name)):
+        raise ActionError(f"'{str(w.Name)[:50]}' is a system tool and is not brought forward")
+    try:
+        w.SetActive()
+    except Exception:
+        w.SetFocus()
+    return {"focused": str(w.Name)[:90]}
+
+
+def media_key(key, pag=None):
+    k = str(key or "").strip().lower()
+    if k not in policy.MEDIA_KEYS:
+        raise ActionError("only play/pause, next, previous, stop and volume keys are allowed")
+    (pag or _pag()).press(k)
+    return {"pressed": k}

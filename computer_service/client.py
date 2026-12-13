@@ -70,6 +70,18 @@ def audit(limit=100):
     return _req("GET", f"/v1/audit?limit={limit}", timeout=10)
 
 
+def grant(minutes=15, scope=None, by="user:voice"):
+    return _req("POST", "/v1/grants", {"minutes": minutes, "scope": scope, "by": by}, timeout=10)
+
+
+def grants():
+    return _req("GET", "/v1/grants", timeout=5)
+
+
+def revoke(by="user:voice"):
+    return _req("DELETE", f"/v1/grants?by={by}", timeout=10)
+
+
 def stop():
     return _req("POST", "/v1/stop", {}, timeout=15)
 

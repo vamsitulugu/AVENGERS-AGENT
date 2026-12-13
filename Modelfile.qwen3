@@ -1,0 +1,8 @@
+# Phase 7 brain for an RTX 3050 6 GB + 16 GB RAM laptop.
+# Qwen3-4B-Instruct-2507 is a NON-thinking model with native tool calling (about 2.5 GB at Q4), so the whole model plus a
+# 16k context fits in 6 GB of video memory. The bigger Qwen3-8B (about 4.7 GB) would spill into slow system memory here.
+# Your old Modelfile (qwen2.5:7b, 12k) is untouched, so you can switch back at any time.
+FROM qwen3:4b-instruct-2507
+PARAMETER num_ctx 16384
+PARAMETER temperature 0
+PARAMETER repeat_penalty 1.05

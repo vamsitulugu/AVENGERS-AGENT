@@ -36,6 +36,8 @@ MODEL = os.environ.get("AVENGERS_MODEL", "qwen-ufo")
 # Optional smaller model for the cheap calls (what the hero says, small talk, routing). e.g.  ollama pull qwen2.5:3b
 FAST_MODEL = os.environ.get("AVENGERS_FAST_MODEL", "") or MODEL
 MAX_STEPS = 6
+# AVENGERS_THINK=0 turns the thinking mode OFF for models that have it (Qwen3 8B): faster, and tool calls stay clean. Unset = untouched.
+THINK = {"0": False, "false": False, "1": True, "true": True}.get(os.environ.get("AVENGERS_THINK", "").strip().lower())
 HOME = Path.home().resolve()
 DATA_DIR = HOME / "avengers_data"  # tasks, notes and the action log live here
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
@@ -44,6 +46,9 @@ EVENT_HOOK = None    # the desktop window sets this to follow what the agents ar
 CONFIRM_HOOK = None  # the desktop window sets this to ask permission with a Yes/No dialog
 LAST_OK = True       # did the most recent request finish without a failed action?
 CURRENT_AGENT = None  # label of the hero whose tool is running (used by the computer service for its audit trail)
+# Phase 7: keys, typing, scrolling, media and autonomy sessions are NEVER offered to the model. Only a strict voice rule
+# written from the person's own words can run them, so text on a web page or screen can not trigger them.
+RULE_ONLY_TOOLS = set()
 
 
 def emit(kind, **info):
@@ -96,12 +101,61 @@ def log(line):
         pass
 
 
+# Phase 7: answer a LOW-RISK permission question by voice ("yes" / "no"). Anything destructive, any shell command, anything
+# with a warning, and anything that is not on this short list is still asked on the keyboard. AVENGERS_VOICE_APPROVE=0 turns it off.
+VOICE_APPROVE = os.environ.get("AVENGERS_VOICE_APPROVE", "1") != "0"
+VOICE_OK_RE = re.compile(r"^\s*(?:Click control|Click '|Press \S+ in|Type \d+ characters|Turn the camera on)", re.I)
+YES_STRICT = re.compile(r"^\W*(?:yes|yeah|yep|yup|sure|ok|okay|approve|approved|allow|confirm|go ahead|do it)(?:\W+(?:please|go ahead|do it))?\W*$", re.I)
+NO_STRICT = re.compile(r"^\W*(?:no|nope|nah|stop|cancel|deny|denied|reject|don'?t|do not|never mind)(?:\W+(?:please|do it|that))?\W*$", re.I)
+
+
+def voice_confirm(message, listen=None):
+    """True / False if the person answered by voice. None means 'use the keyboard' (not low-risk, no mic, or unclear)."""
+    msg = str(message or "")
+    if not VOICE_APPROVE or "Warning:" in msg or not VOICE_OK_RE.match(msg):
+        return None
+    try:
+        first = msg.strip().splitlines()[0][:140]
+        say("CHAT", f"{first}. Say yes or no.")
+        for _ in range(60):   # let the question finish before listening, so the mic does not hear it
+            if not _SPEAKING[0]:
+                break
+            time.sleep(0.1)
+        heard = (listen or _listen_once)().strip()
+    except Exception:
+        return None
+    log(f"[voice approval] heard {heard!r}")
+    if YES_STRICT.match(heard):
+        return True
+    if NO_STRICT.match(heard):
+        return False
+    return None   # unclear is never a yes
+
+
+def _listen_once():
+    """One short answer from the microphone, as text."""
+    stream, read_block = _open_mic()
+    try:
+        audio = record_utterance(read_block, max_seconds=5.0, wait_seconds=8.0, noise_level=None)
+    finally:
+        try:
+            stream.stop()
+            stream.close()
+        except Exception:
+            pass
+    return transcribe(audio) if audio is not None else ""
+
+
 def confirm(message: str) -> bool:
     if CONFIRM_HOOK:  # desktop window: it shows a dialog (and speaks the notice itself)
         try:
             return bool(CONFIRM_HOOK(message))
         except Exception:
             return False
+    if VOICE_ON:
+        vc = voice_confirm(message)
+        if vc is not None:
+            return vc
     if VOICE_ON:
         try:
             say("CHAT", "I need your permission. Please check the screen and answer on the keyboard.")
@@ -1076,7 +1130,12 @@ def call_model(messages, tools=None, temp=0, opts=None, model=None):
                "keep_alive": "30m", "options": {"temperature": temp, **(opts or {})}}
     if tools:
         payload["tools"] = tools
+    if THINK is not None:
+        payload["think"] = THINK
     r = requests.post(OLLAMA_CHAT, json=payload, timeout=300)
+    if r.status_code == 400 and "think" in payload:   # a model that has no thinking mode rejects the option: retry without it
+        payload.pop("think")
+        r = requests.post(OLLAMA_CHAT, json=payload, timeout=300)
     if r.status_code == 404 and payload["model"] != MODEL:
         # the small model is not installed: use the main model instead and say how to fix it (once)
         global _FAST_WARNED, FAST_MODEL
@@ -1095,13 +1154,13 @@ def _fast_call(messages, temp=0.7, opts=None):
     return call_model(messages, None, temp=temp, opts=opts, model=FAST_MODEL)
 
 
-def execute_tool(label, name, args):
-    """Run one tool call safely. Returns (result_text, ok)."""
+def execute_tool(label, name, args, rule=False):
+    """Run one tool call safely. Returns (result_text, ok). rule=True means it came from a strict rule, not the model."""
     spec = SPECIALISTS[label]
     global CURRENT_AGENT
     CURRENT_AGENT = label
     emit("tool", label=label, name=name)
-    if name not in spec["tools"] or name not in TOOLS:
+    if name not in TOOLS or (name not in spec["tools"] and not (rule and name in RULE_ONLY_TOOLS)):
         result = f"ERROR: tool '{name}' is not available to {spec['title']}."
     else:
         try:
@@ -1127,7 +1186,7 @@ ACTION_HINT = re.compile(r"\b(open|close|launch|start|quit|type|write|list|show|
                          r"disk|memory|status|time|date|task|tasks|note|notes|file|files|folder|folders|run|check)\b", re.I)
 NEEDS_PROOF = re.compile(r"\b(search|research|web|internet|online|news|link|files?|folders?|downloads|documents|desktop)\b", re.I)
 SELF_EXPLAINING = {"list_dir", "system_info", "get_time", "list_tasks", "recall", "open_app", "close_app", "type_text", "add_task",
-                   "complete_task", "list_windows"}
+                   "complete_task", "list_windows", "screen_look"}
 
 
 # Phase 4: student + daily-life tools and Captain's team mode (ADDED; nothing replaced). AVENGERS_TEAM=0 turns it off.
@@ -1327,7 +1386,72 @@ WINDOW_TITLES = {"notepad": "Notepad", "calc": "Calculator", "calculator": "Calc
 POLITE = re.compile(r"^(?:(?:please|hey|ok|okay|yeah|yes|so|first|now|just|alright|can you|could you|would you|"
                     r"tell me|show me|go ahead and)\W+)+", re.I)
 CLAUSE_SPLIT = re.compile(r"(?:\s*[,.;]\s*(?:and\s+|then\s+)?|\s+(?:and then|then|and)\s+)"
-                          r"(?=(?:open|launch|start|type|write|close|quit|list|show|add|read|complete|finish)\b)", re.I)
+                          r"(?=(?:open|launch|start|type|write|close|quit|list|show|add|read|complete|finish|press|scroll|pause|resume|mute|volume)\b)", re.I)
+
+# ---- Phase 7: strict voice rules for hands and eyes (no model involved)
+_SHORTCUTS = {   # spoken phrase -> key combination
+    r"save(?: this| it| the file| the document| my work)?": "ctrl+s", r"select all": "ctrl+a", r"copy(?: that| this| it| selection)": "ctrl+c",
+    r"paste(?: it| that| here)?": "ctrl+v", r"cut(?: that| this| it)": "ctrl+x", r"undo(?: that)?": "ctrl+z", r"redo(?: that)?": "ctrl+y",
+    r"new tab|open (?:a )?new tab": "ctrl+t", r"close (?:the |this )?tab": "ctrl+w", r"next tab": "ctrl+tab",
+    r"(?:previous|last) tab": "ctrl+shift+tab", r"(?:refresh|reload)(?: the)?(?: page)?": "f5", r"go back": "alt+left",
+    r"go forward": "alt+right", r"(?:switch|change) (?:the )?window|next window": "alt+tab", r"show (?:the )?desktop|minimi[sz]e all(?: windows)?": "win+d",
+    r"full ?screen|exit full ?screen": "f11", r"press enter|hit enter": "enter", r"press escape|hit escape": "esc",
+    r"find on (?:this )?page|search (?:in )?(?:this )?page": "ctrl+f", r"zoom in": "ctrl+plus", r"zoom out": "ctrl+-",
+}
+_SHORTCUT_RES = [(re.compile(r"^(?:" + k + r")$", re.I), v) for k, v in _SHORTCUTS.items()]
+_MEDIA_RULES = [
+    (re.compile(r"^(?:pause|resume)(?:\s+(?:the\s+)?(?:music|song|video|playback|player|movie|it))?$", re.I), ["playpause"]),
+    (re.compile(r"^(?:stop)\s+(?:the\s+)?(?:music|song|video|playback|player)$", re.I), ["stop"]),
+    (re.compile(r"^(?:next|skip)(?:\s+(?:the\s+)?(?:song|track|video))?$", re.I), ["nexttrack"]),
+    (re.compile(r"^(?:previous|last|go back to the previous)\s+(?:song|track)$", re.I), ["prevtrack"]),
+    (re.compile(r"^(?:(?:turn\s+)?(?:the\s+)?volume\s+up|turn\s+it\s+up|louder|increase (?:the )?volume)$", re.I), ["volumeup"] * 5),
+    (re.compile(r"^(?:(?:turn\s+)?(?:the\s+)?volume\s+down|turn\s+it\s+down|quieter|lower (?:the )?volume|decrease (?:the )?volume)$", re.I), ["volumedown"] * 5),
+    (re.compile(r"^(?:mute|unmute)(?:\s+(?:the\s+)?(?:sound|volume|audio|it))?$", re.I), ["volumemute"]),
+]
+_SCROLL_RE = re.compile(r"^scroll(?:\s+(?:the\s+)?(?:page|window))?\s+(up|down)(?:\s+(?:a\s+)?(little(?: bit)?|bit|lot|(\d+)(?:\s*(?:times|notches))?))?$", re.I)
+_SCROLL_END_RE = re.compile(r"^(?:scroll\s+(?:to\s+)?(?:the\s+)?|go\s+to\s+(?:the\s+)?)(top|bottom)(?:\s+of\s+(?:the\s+)?page)?$", re.I)
+_SCREEN_RE = re.compile(r"^(?:what(?:'s| is)(?: on| in)? (?:my |the )?screen|what(?: do| can) you see on (?:my |the )?screen|"
+                        r"(?:look at|read|describe|check|tell me what(?:'s| is) on) (?:my |the )?screen|what am i looking at)\b(.*)$", re.I)
+_AUTO_ON_RE = re.compile(r"^(?:take over|(?:you can |go )?(?:click and type|type and click|work on your own|go autonomous)|autonomous mode(?: on)?|"
+                         r"start autonomy|autonomy on)(?:\s+for\s+(\d{1,2})\s*(?:minutes?|mins?))?$", re.I)
+_AUTO_OFF_RE = re.compile(r"^(?:stop autonomy|autonomy off|autonomous mode off|take back control|i(?:'ll| will) take over|stop taking over)$", re.I)
+
+
+def _hands_clause(t, low):
+    """Rules for keys, scrolling, media, the screen and autonomy. Returns (label, tool, args) or None."""
+    for rx, combo in _SHORTCUT_RES:
+        if rx.match(low):
+            return ("HULK", "ui_hotkey", {"keys": combo})
+    m = re.match(r"^(?:press|hit|push)\s+(.+)$", low)
+    if m:
+        try:
+            from computer_service import policy as _pol
+            norm = _pol.normalise_keys(m.group(1))
+        except Exception:
+            norm = None
+        if norm:
+            return ("HULK", "ui_hotkey", {"keys": norm})
+        return ("SAY", "", {"msg": "I did not understand that key combination. Say for example: press control S."})
+    for rx, keys in _MEDIA_RULES:
+        if rx.match(low):
+            return ("HULK", "media_key", {"key": keys[0], "times": len(keys)})
+    m = _SCROLL_END_RE.match(low)
+    if m:
+        return ("HULK", "ui_scroll", {"direction": m.group(1).lower()})
+    m = _SCROLL_RE.match(low)
+    if m:
+        how = (m.group(2) or "").lower()
+        amount = 2 if how.startswith(("little", "bit")) else 12 if how == "lot" else int(m.group(3)) if m.group(3) else 5
+        return ("HULK", "ui_scroll", {"direction": m.group(1).lower(), "amount": amount})
+    m = _SCREEN_RE.match(low)
+    if m:
+        return ("HULK", "screen_look", {"question": t if re.match(r"^(?:what|describe|tell|read)", low) else ""})
+    if _AUTO_OFF_RE.match(low):
+        return ("HULK", "autonomy_stop", {})
+    m = _AUTO_ON_RE.match(low)
+    if m:
+        return ("HULK", "autonomy_start", {"minutes": int(m.group(1)) if m.group(1) else 15})
+    return None
 
 
 def _clause(text, default_target=None):
@@ -1335,9 +1459,16 @@ def _clause(text, default_target=None):
     t = POLITE.sub("", text.strip()).strip(" .,!?")
     t = re.sub(r"(?:\s+(?:please|again|now|for me))+$", "", t, flags=re.I).strip(" .,!?")
     low = t.lower()
+    hc = _hands_clause(t, low)
+    if hc:
+        return hc
     m = re.match(r"^(?:open|launch|start)\s+(?:the\s+)?(?:app\s+)?(\w+)(?:\s+(?:app|window))?$", low)
     if m and m.group(1) in APPS:
         return ("HULK", "open_app", {"name": m.group(1)})
+    m = re.match(r"^(?:open|launch)\s+(?:the\s+|my\s+)?(?:app\s+)?([a-z0-9][a-z0-9 .+#'-]{1,40}?)(?:\s+(?:app|application|program))?$", low)
+    if m and not re.search(r"\b(file|folder|folders|files|link|url|website|site|page|downloads?|desktop|documents|pictures|music folder|"
+                           r"tab|window|settings? menu|http|www|drive|recycle)\b|[\\/:]", m.group(1)):
+        return ("HULK", "open_app", {"name": m.group(1).strip()})   # any installed app (the Start menu), via computer_service
     m = re.match(r"^(?:close|quit)\s+(?:the\s+)?(\w+)(?:\s+(?:app|window))?$", low)
     if m and m.group(1) in APPS:
         return ("HULK", "close_app", {"name": m.group(1)})
@@ -1458,7 +1589,19 @@ def summarize_actions(actions):
             reason = re.sub(r"^(ERROR|DENIED|BLOCKED)\W*", "", first).split(" Tell the user")[0].strip()
             out.append(f"{name.replace('_', ' ')} failed. {reason[:120]}".strip())
         elif name == "open_app":
-            out.append(f"Opened {args.get('name', 'the app')}.")
+            out.append(first if first.startswith("Opened") else f"Opened {args.get('name', 'the app')}.")
+        elif name == "ui_hotkey":
+            out.append(f"Pressed {args.get('keys', 'the keys')}.")
+        elif name == "ui_scroll":
+            out.append(f"Scrolled {args.get('direction', 'down')}.")
+        elif name == "media_key":
+            out.append({"playpause": "Toggled play and pause.", "stop": "Stopped playback.", "nexttrack": "Next track.",
+                        "prevtrack": "Previous track.", "volumeup": "Volume up.", "volumedown": "Volume down.",
+                        "volumemute": "Toggled mute."}.get(args.get("key"), "Done."))
+        elif name == "screen_look":
+            out.append(result.strip().replace("\n", " ")[:500])
+        elif name in ("autonomy_start", "autonomy_stop"):
+            out.append(first)
         elif name == "type_text":
             out.append(f"Typed {len(str(args.get('text', '')))} characters into {args.get('window_title', 'the window')}.")
         elif name == "list_dir":
@@ -1582,7 +1725,7 @@ def run_fast(calls, user_text, chat_log):
                 threading.Thread(target=say, args=(label, avengers_voice.ack_text(label, name, args)), daemon=True).start()
             except Exception:
                 pass
-        result, ok = execute_tool(label, name, args)
+        result, ok = execute_tool(label, name, args, rule=True)
         first = result.strip().splitlines()[0][:160] if result.strip() else ""
         print(f"      -> {first}")
         actions.append((name, args, ok, result))

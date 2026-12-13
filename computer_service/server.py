@@ -96,6 +96,19 @@ def create_app(token=None, engine=None):
     def resume():
         return eng.resume()
 
+    @app.get("/v1/grants", dependencies=[Depends(auth)])
+    def grants():
+        return eng.list_grants()
+
+    @app.post("/v1/grants", dependencies=[Depends(auth)])
+    def start_grant(body: dict):
+        sc = body.get("scope")
+        return eng.grant(sc if isinstance(sc, list) else None, body.get("minutes", 15), str(body.get("by", ""))[:40])
+
+    @app.delete("/v1/grants", dependencies=[Depends(auth)])
+    def end_grants(by: str = ""):
+        return eng.revoke(None, by[:40])
+
     @app.get("/v1/events", dependencies=[Depends(auth)])
     def events(since: int = 0):
         return [e for e in eng.events if e["seq"] > since]

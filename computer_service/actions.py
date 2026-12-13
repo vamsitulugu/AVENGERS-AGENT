@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from . import browser, paths, policy, ui
+from . import apps, browser, paths, policy, screen, ui
 from .ui import ActionError
 
 MAX_OUT = 6000
@@ -323,3 +323,61 @@ def _d_gate(a):
         _d_gate, params=("title", "details", "affected"))
 def approval_gate(a, ctx):
     return {"approved": True}
+
+
+# ------------------------------------------------------------------ Phase 7: hands (apps, keys, typing, scrolling, media) and eyes
+@action("app_list", policy.READ, "List installed apps from the Start menu (optionally filtered by words).", params=("query",))
+def app_list(a, ctx):
+    q = str(a.get("query", "")).strip().lower()
+    items = [x["name"] for x in apps.start_apps() if not q or q in x["name"].lower()]
+    return {"count": len(items), "apps": items[:60]}
+
+
+@action("app_open", policy.LAUNCH, "Open ANY installed app by name (Start menu). System tools and shells are refused.", params=("name",))
+def app_open(a, ctx):
+    name = str(a.get("name", "")).strip()
+    if not name:
+        raise ActionError("which app?")
+    return apps.open_by_name(name)
+
+
+@action("ui_focus", policy.UI_INPUT, "Bring an open window to the front.", params=("window_title",))
+def ui_focus(a, ctx):
+    return ui.focus_window(a.get("window_title", ""))
+
+
+def _d_hotkey(a):
+    n = policy.normalise_keys(a.get("keys", "")) or str(a.get("keys", ""))
+    return f"Press {n} in the active window ({ui.foreground_title()[:50] or 'unknown'})", [f"keys:{n}"]
+
+
+@action("ui_hotkey", policy.UI_INPUT, "Press one key combination such as ctrl+s or alt+tab in the active window.", _d_hotkey,
+        params=("keys",), check=ui.check_hotkey)
+def ui_hotkey(a, ctx):
+    return ui.ui_hotkey(a.get("keys", ""))
+
+
+def _d_uitype(a):
+    t = str(a.get("text", ""))
+    return f"Type {len(t)} characters into the active window ({ui.foreground_title()[:50] or a.get('window_title') or 'unknown'})", [f"text:{t[:40]}"]
+
+
+@action("ui_type", policy.UI_INPUT, "Type text into the active window (or window_title). Telugu and other scripts are pasted.", _d_uitype,
+        params=("text", "window_title"), check=ui.check_type)
+def ui_type(a, ctx):
+    return ui.ui_type(a.get("text", ""), a.get("window_title", ""))
+
+
+@action("ui_scroll", policy.UI_INPUT, "Scroll the active window up, down, to the top or to the bottom.", params=("direction", "amount"))
+def ui_scroll(a, ctx):
+    return ui.ui_scroll(a.get("direction", "down"), a.get("amount", 5))
+
+
+@action("media_key", policy.MEDIA, "Press a media key: playpause, nexttrack, prevtrack, stop, volumeup, volumedown, volumemute.", params=("key",))
+def media_key(a, ctx):
+    return ui.media_key(a.get("key", ""))
+
+
+@action("screen_look", policy.READ, "Describe what is on the screen using the LOCAL vision model. Nothing is saved or sent out.", params=("question",))
+def screen_look(a, ctx):
+    return screen.screen_look(a.get("question", ""))
