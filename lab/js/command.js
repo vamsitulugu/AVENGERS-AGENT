@@ -35,7 +35,7 @@ export function buildCommand() {
   for (const t of [0.4, -0.4]) { const r = new THREE.Mesh(new THREE.TorusGeometry(1.7, 0.015, 6, 80), M.cyanGlow); r.rotation.set(Math.PI / 2 + t, 0, t); holo.add(r); }
   const cone = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 0.4, 2.4, 40, 1, true), M.holoFill); cone.position.y = 2.2;
   // round command desk: a full ring along the platform's outer blue circle, in front of all five characters
-  const dm = new THREE.MeshStandardMaterial({ color: 0x0d151c, metalness: 0.7, roughness: 0.35, side: THREE.DoubleSide }), y0 = 0.36;
+  const dm = new THREE.MeshStandardMaterial({ color: 0x1d1d1f, metalness: 0.7, roughness: 0.35, side: THREE.DoubleSide }), y0 = 0.36;
   const desk = new THREE.Mesh(new THREE.LatheGeometry([[TEAM.deskOut, y0], [TEAM.deskOut, TEAM.deskTop], [TEAM.deskIn, TEAM.deskTop], [TEAM.deskIn, y0]].map(([r, y]) => new THREE.Vector2(r, y)), 128), dm);
   desk.castShadow = desk.receiveShadow = true; g.add(desk);
   const band = (r, y, h) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 128, 1, true), M.cyanGlow); m.position.y = y; return m; };
@@ -45,7 +45,7 @@ export function buildCommand() {
   for (let i = 0; i < 5; i++) { const s = slot(i), th = Math.atan2(s.x, s.z), len = 0.5, mid = (TEAM.deskIn + TEAM.deskOut) / 2;
     const pad = new THREE.Mesh(new THREE.RingGeometry(mid - 0.45, mid + 0.45, 32, 1, th - Math.PI / 2 - len / 2, len), M.cyanGlow); pad.rotation.x = -Math.PI / 2; pad.position.y = TEAM.deskTop + 0.012; g.add(pad); }
   // keyboard + small instruments on the desk in front of every character (local frame: +z = outwards, x = sideways)
-  const kbm = new THREE.MeshStandardMaterial({ color: 0x0a1016, metalness: 0.6, roughness: 0.4 });
+  const kbm = new THREE.MeshStandardMaterial({ color: 0x1a1a1c, metalness: 0.6, roughness: 0.4 });
   const box = (w, h, d, x, y, z, m = kbm) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.castShadow = true; return o; };
   for (let i = 0; i < 5; i++) { const s = slot(i), th = Math.atan2(s.x, s.z), r = TEAM.radius + TEAM.panelFront - 0.55, u = TEAM.deskTop, set = new THREE.Group();
     set.position.set(Math.sin(th) * r, u, Math.cos(th) * r); set.rotation.y = th;

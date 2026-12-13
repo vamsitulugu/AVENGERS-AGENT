@@ -5,6 +5,7 @@ Serves the ./lab folder on localhost and opens it in its own app-style window (E
 falling back to your default browser. Pure standard library: nothing to install, nothing is sent online.
 It does not import or change avengers_core.py, so the agents and voice commands are unaffected.
 """
+import atexit
 import http.server
 import json
 import os
@@ -13,6 +14,7 @@ import socketserver
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import webbrowser
 
@@ -25,6 +27,68 @@ AVATAR_DIR = os.path.abspath(os.environ.get("AVENGERS_AVATAR_DIR") or os.path.jo
 PORT = int(os.environ.get("AVENGERS_LAB_PORT", "8765"))
 
 
+WINDOW_TITLE = "AVENGERS LAB"   # the <title> of lab/index.html: how we can tell the window is still on screen
+
+
+def _lab_window_open():
+    """True while a window titled AVENGERS LAB exists (a minimised one still counts). Windows only.
+    If it cannot be checked we answer True, so a failure here never closes the app by mistake."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32, found = ctypes.windll.user32, []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def look(hwnd, _):
+            n = user32.GetWindowTextLengthW(hwnd) if user32.IsWindowVisible(hwnd) else 0
+            if n:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                if WINDOW_TITLE in buf.value:
+                    found.append(hwnd)
+                    return False
+            return True
+        user32.EnumWindows(look, 0)
+        return bool(found)
+    except Exception:
+        return True
+
+
+class Life:
+    """Closing the lab window closes the whole app, like a normal program.
+
+    The page sends a heartbeat every few seconds and a goodbye when it is closed. The app quits when
+      * the window said goodbye, and 8 s later no lab window is on screen and none came back (a refresh does come back), or
+      * the heartbeat stopped for 150 s and no lab window is on screen (the window crashed or was killed), or
+      * no window ever showed up within 120 s.
+    A minimised window is still "on screen", so the agent keeps listening while the lab is minimised."""
+    GRACE, SILENT, START = 8.0, 150.0, 120.0
+
+    def __init__(self, window_open=_lab_window_open, clock=time.time):
+        self.window_open, self.clock = window_open, clock
+        self.t0, self.seen, self.bye = clock(), 0.0, 0.0
+
+    def alive(self):
+        self.seen = self.clock()
+        return {"ok": True}
+
+    def goodbye(self):
+        self.bye = self.clock()
+        return {"ok": True}
+
+    def check(self):
+        """Why the app should quit now, or None."""
+        now = self.clock()
+        if self.bye > self.seen and now - self.bye > self.GRACE and not self.window_open():
+            return "the lab window was closed"
+        if now - (self.seen or self.t0) > (self.SILENT if self.seen else self.START) and not self.window_open():
+            return "the lab window is gone"
+        return None
+
+
+LIFE = Life()
 STATE = LabState()
 BACKEND = Backend(STATE)
 ACTIONS = {
@@ -32,6 +96,7 @@ ACTIONS = {
     "toggle": lambda d: BACKEND.toggle(d.get("name"), d.get("on")), "mic": lambda d: BACKEND.mic_button(),
     "answer": lambda d: BACKEND.answer(d.get("id"), d.get("ok") is True), "decide": lambda d: BACKEND.decide(d.get("id"), d.get("ok") is True),
     "cancel": lambda d: BACKEND.cancel(d.get("id")), "stop": lambda d: BACKEND.stop_toggle(), "autoscan": lambda d: BACKEND.auto_face(), "clear": lambda d: BACKEND.clear() or {"ok": True},
+    "alive": lambda d: LIFE.alive(), "bye": lambda d: LIFE.goodbye(),
 }
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
@@ -154,12 +219,30 @@ def main():
     except Exception as e:
         print(f"  [phone remote skipped: {e}]")
     open_window(url)
+    why = None
     try:
-        threading.Event().wait()
+        while not why:
+            time.sleep(0.5)
+            why = LIFE.check()
     except KeyboardInterrupt:
-        pass
+        why = "Ctrl+C"
     finally:
-        BACKEND.stop()
+        BACKEND.stop()   # mic off, voice silenced
+        print(f"AVENGERS LAB closed ({why}). Microphone and voice stopped.")
+        _quit_now()
+
+
+def _quit_now():
+    """Run the exit handlers (they stop the computer service), then leave for good: no thread may keep the process alive."""
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+    try:
+        atexit._run_exitfuncs()
+    except Exception:
+        pass
+    os._exit(0)
 
 
 if __name__ == "__main__":

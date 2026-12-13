@@ -523,6 +523,27 @@ def stop_speaking():
     _STOP.set()
 
 
+def shutdown():
+    """App is closing: silence everything and release the speakers. Kills the helper PowerShell players too,
+    so nothing keeps talking after the lab window is closed."""
+    _STOP.set()
+    try:
+        import sounddevice as sd
+        sd.stop()
+    except Exception:
+        pass
+    try:
+        _PS_PLAYER.kill()
+    except Exception:
+        pass
+    p, _SAPI[0] = _SAPI[0], None
+    if p:
+        try:
+            p.kill()
+        except Exception:
+            pass
+
+
 def say_naturally(text):
     """Screen text -> spoken text: 17:00 -> 5 PM, #2 -> number 2, and no bracketed side notes."""
     def clock(m):

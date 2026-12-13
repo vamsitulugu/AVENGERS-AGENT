@@ -168,8 +168,18 @@ class Backend:
         threading.Thread(target=self._boot, daemon=True, name="lab-boot").start()
 
     def stop(self):
-        if self.ears:
-            self._stop_ears()
+        """App is closing (window closed, Ctrl+C, crash of the window): the mic stops listening, nobody keeps talking."""
+        self._closing = True
+        try:
+            if self.ears:
+                self._stop_ears()
+        except Exception:
+            pass
+        try:
+            import avengers_voice
+            avengers_voice.shutdown()
+        except Exception:
+            pass
         if self._old_io:
             sys.stdout, sys.stderr = self._old_io
             self._old_io = None
@@ -414,7 +424,7 @@ class Backend:
         self._bump()
 
     def _start_ears(self):
-        if self.ears:
+        if self.ears or getattr(self, "_closing", False):
             return
         try:
             import avengers_voice

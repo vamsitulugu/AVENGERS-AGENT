@@ -1,4 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
+import { buildEnvironment } from './envmap.js';
+import { setRoomEnvironment } from './materials.js';
 import { buildArchitecture, buildWallDisplays } from './architecture.js';
 import { buildResearch } from './research.js';
 import { createBoards } from './boards.js';
@@ -16,13 +18,21 @@ import { createFaceScan } from './facescan.js?v=2';
 import { createGlobeLink } from './globelink.js';
 import { createPanel } from './panel.js?v=14';
 import { AGENT_META, IDS, stationView } from './livestate.js';
+// Closing this window closes the whole app: tell the lab server we are alive, and say goodbye when the window closes
+// (a refresh says goodbye too, but comes straight back, so the server waits a few seconds before it quits).
+{
+  const ping = (name) => fetch('/api/do/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', keepalive: true }).catch(() => {});
+  ping('alive'); setInterval(() => ping('alive'), 3000);
+  addEventListener('pagehide', () => ping('bye'));
+}
 try {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05; renderer.outputColorSpace = THREE.SRGBColorSpace;
   document.body.appendChild(renderer.domElement);
-  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x05070a); scene.fog = new THREE.Fog(0x05070a, 40, 90);
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x2a251f); scene.fog = new THREE.Fog(0x6b6050, 55, 130);
+  setRoomEnvironment(buildEnvironment(renderer));   // reflections for the polished floor and steel
   const lab = new THREE.Group(); lab.name = 'avengersLab'; scene.add(lab);
   const command = buildCommand();
   lab.add(buildArchitecture(), buildWallDisplays(), buildRacks(), command, buildResearch(), buildLighting());
