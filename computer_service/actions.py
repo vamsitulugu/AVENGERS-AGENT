@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Callable
 
@@ -145,10 +146,10 @@ def kill_tree(proc):
             pass
 
 
-def _run(argv, cwd, timeout, ctx):
+def _run(argv, cwd, timeout, ctx, env=None):
     try:
         proc = subprocess.Popen(argv, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, text=True, errors="replace",
+                                stdin=subprocess.DEVNULL, text=True, errors="replace", env=env,
                                 start_new_session=(sys.platform != "win32"))
     except FileNotFoundError as e:
         raise ActionError(f"cannot start: {e}")
@@ -193,6 +194,150 @@ def terminal_run(a, ctx):
     res["cwd"] = str(cwd)
     ctx.set_ok(ok)
     return res
+
+
+# ------------------------------------------------------------------ Phase 8: run Python, download files
+MAX_SCRIPT_CHARS, KEEP_SCRIPTS = 30000, 200
+PIP_NAMES = {"cv2": "opencv-python", "PIL": "pillow", "yaml": "pyyaml", "bs4": "beautifulsoup4", "sklearn": "scikit-learn",
+             "docx": "python-docx", "pptx": "python-pptx", "fitz": "pymupdf", "dateutil": "python-dateutil", "serial": "pyserial",
+             "win32com": "pywin32", "win32api": "pywin32", "Crypto": "pycryptodome", "dotenv": "python-dotenv"}
+
+
+def _d_py(a):
+    code = str(a.get("code", ""))
+    lines = code.splitlines()
+    shown = "\n".join("    " + x[:110] for x in lines[:14]) + (f"\n    ... ({len(lines) - 14} more lines)" if len(lines) > 14 else "")
+    txt = f"Run this Python script ({len(lines)} lines) in {a.get('cwd') or '~'}:\n{shown}"
+    tags = policy.risk_tags("py_run", a)
+    if tags:
+        txt += "\n    WARNING: " + "; ".join(tags)
+    return txt, [str(a.get("cwd") or "~")]
+
+
+def _c_py(a):
+    code = str(a.get("code", ""))
+    if not code.strip():
+        raise ActionError("empty script")
+    if len(code) > MAX_SCRIPT_CHARS:
+        raise ActionError(f"script too long ({MAX_SCRIPT_CHARS} characters max). Split the job into smaller scripts.")
+    try:   # a script that cannot even compile must fail at once, never wait for an approval
+        compile(code, "<script>", "exec")
+    except SyntaxError as e:
+        raise ActionError(f"SyntaxError on line {e.lineno}: {e.msg}. Fix the code and call run_python again.")
+    cwd = paths.safe_path(a.get("cwd") or "~")
+    if not cwd.is_dir():
+        raise ActionError(f"working folder does not exist: {cwd}. Leave cwd empty to use the home folder.")
+
+
+def _prune_scripts(d):
+    old = sorted(d.glob("run_*.py"), key=lambda p: p.stat().st_mtime)[:-KEEP_SCRIPTS]
+    for p in old:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def _missing_module_hint(output):
+    import re
+    m = re.search(r"ModuleNotFoundError: No module named '([\w.]+)'", output or "")
+    if not m:
+        return ""
+    mod = m.group(1).split(".")[0]
+    return (f"The module '{mod}' is not installed. Install it with terminal_run: "
+            f"& \"{sys.executable}\" -m pip install {PIP_NAMES.get(mod, mod)}   then run the script again.")
+
+
+@action("py_run", policy.EXEC, "Run a Python 3 script. Needs approval unless a builder session is on. The script is saved for the audit log.",
+        _d_py, params=("code", "cwd", "timeout"), check=_c_py)
+def py_run(a, ctx):
+    code = str(a.get("code", ""))
+    cwd = paths.safe_path(a.get("cwd") or "~")
+    d = paths.data_dir() / "scripts"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"run_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}.py"
+    f.write_text(code, encoding="utf-8")
+    _prune_scripts(d)
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    res, ok = _run([sys.executable, str(f)], cwd, _int(a.get("timeout"), 60, 1, 300), ctx, env=env)
+    res["cwd"], res["script"] = str(cwd), str(f)
+    hint = _missing_module_hint(res.get("output", "")) if not ok else ""
+    if hint:
+        res["hint"] = hint
+    ctx.set_ok(ok)
+    return res
+
+
+DOWNLOAD_MAX_MB = int(os.environ.get("AVENGERS_MAX_DOWNLOAD_MB", "500"))
+
+
+def _dl_target(a):
+    import re
+    from pathlib import Path
+    from urllib.parse import unquote, urlparse
+    url = browser.url_allowed(a.get("url", ""))
+    folder = paths.safe_path(a.get("folder") or "~/Downloads")
+    if folder.exists() and not folder.is_dir():
+        raise ActionError(f"that is a file, not a folder: {folder}")
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", unquote(Path(urlparse(url).path).name)).strip(" .")[:120] or "download"
+    dest, n = folder / name, 1
+    while dest.exists():   # never overwrites: a second copy gets (1), (2) ...
+        dest = folder / f"{Path(name).stem} ({n}){Path(name).suffix}"
+        n += 1
+    return url, dest
+
+
+def _d_dl(a):
+    try:
+        url, dest = _dl_target(a)
+    except (ActionError, PermissionError) as e:
+        return f"Download (will fail: {e})", []
+    txt = f"Download {url}\n    -> {dest}"
+    tags = policy.risk_tags("download_file", a)
+    if tags:
+        txt += "\n    WARNING: " + "; ".join(tags)
+    return txt, [str(dest)]
+
+
+def _c_dl(a):
+    _dl_target(a)
+
+
+@action("download_file", policy.EXEC, "Download an http(s) file into a folder (default Downloads). Never overwrites; private addresses are blocked.",
+        _d_dl, params=("url", "folder"), check=_c_dl)
+def download_file(a, ctx):
+    import urllib.request
+    url, dest = _dl_target(a)
+
+    class _Hop(urllib.request.HTTPRedirectHandler):   # every redirect is checked again, so a public page can not bounce us to a local one
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            browser.url_allowed(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(_Hop)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 AvengersAgent"})
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part, total, cap = dest.with_name(dest.name + ".part"), 0, DOWNLOAD_MAX_MB * 1024 * 1024
+    try:
+        with opener.open(req, timeout=30) as resp, open(part, "wb") as out:
+            while True:
+                if ctx.stopped():
+                    raise ActionError("stopped by emergency stop")
+                chunk = resp.read(1024 * 256)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > cap:
+                    raise ActionError(f"the file is bigger than {DOWNLOAD_MAX_MB} MB, so the download was cancelled")
+                out.write(chunk)
+        part.replace(dest)
+    except ActionError:
+        part.unlink(missing_ok=True)
+        raise
+    except Exception as e:
+        part.unlink(missing_ok=True)
+        raise ActionError(f"download failed: {type(e).__name__}: {str(e)[:150]}")
+    return {"path": str(dest), "bytes": total, "url": url}
 
 
 @action("git_status", policy.READ, "git status of a repo folder.", params=('path',))

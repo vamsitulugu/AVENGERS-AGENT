@@ -23,6 +23,11 @@ BASE_KEYS = ("id", "action", "agent", "mission_id", "klass", "decision")
 # Autonomy sessions (Phase 7): the person says "you can click and type for 15 minutes". Only these low-risk UI inputs can be
 # granted. Shell commands, file writes/moves and approval gates are NEVER auto-approved, and the never-list still wins.
 GRANTABLE = ("ui_hotkey", "ui_type", "ui_click", "browser_click", "browser_type", "fs_copy")
+# Phase 8 "builder session" ("full control for 30 minutes"): ALSO lets code, shell commands, file writes and downloads run
+# without asking. It can only be started with builder=True (the voice rule does that), never by a scope list alone. Anything with a
+# risk tag (deleting, installing, starting programs, changing settings, sending data out, overwriting, program files) still asks,
+# and the never-list still wins.
+BUILDER_EXTRA = ("terminal_run", "py_run", "fs_write", "fs_move", "download_file")
 GRANT_DEFAULT_MIN, GRANT_MAX_MIN = 15, 60
 
 
@@ -203,17 +208,18 @@ class Engine:
         """Id of a live session that covers this action, else ''. Risky key combos (delete, close) still ask."""
         with self._lock:
             self._prune_grants()
-            if self.stop_flag or name not in GRANTABLE or policy.risk_tags(name, args):
+            if self.stop_flag or name not in GRANTABLE + BUILDER_EXTRA or policy.risk_tags(name, args):
                 return ""
             for g in self.grants.values():
                 if name in g["scope"]:
                     return g["id"]
         return ""
 
-    def grant(self, scope=None, minutes=GRANT_DEFAULT_MIN, by=""):
-        want = [s for s in (scope or GRANTABLE) if s in GRANTABLE]
+    def grant(self, scope=None, minutes=GRANT_DEFAULT_MIN, by="", builder=False):
+        allowed = GRANTABLE + BUILDER_EXTRA if builder else GRANTABLE
+        want = [s for s in (scope or allowed) if s in allowed]
         if not want:
-            return {"ok": False, "error": f"nothing grantable in that scope; allowed: {list(GRANTABLE)}"}
+            return {"ok": False, "error": f"nothing grantable in that scope; allowed: {list(allowed)}"}
         try:
             minutes = max(1, min(int(minutes), GRANT_MAX_MIN))
         except (TypeError, ValueError):
@@ -223,9 +229,10 @@ class Engine:
         g = {"id": uuid.uuid4().hex[:8], "scope": want, "until": time.time() + minutes * 60, "by": by[:40], "created": time.time()}
         with self._lock:
             self.grants[g["id"]] = g
-        self._audit({"action": "AUTONOMY_START", "status": "granted", "id": g["id"], "scope": want, "minutes": minutes, "by": by[:40]})
+        self._audit({"action": "BUILDER_START" if builder else "AUTONOMY_START", "status": "granted", "id": g["id"], "scope": want,
+                     "minutes": minutes, "by": by[:40]})
         self._event(kind="grant_started", id=g["id"], minutes=minutes)
-        return {"ok": True, "id": g["id"], "scope": want, "minutes": minutes}
+        return {"ok": True, "id": g["id"], "scope": want, "minutes": minutes, "builder": bool(builder)}
 
     def revoke(self, gid=None, by=""):
         with self._lock:

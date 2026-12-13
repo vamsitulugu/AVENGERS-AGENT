@@ -70,8 +70,8 @@ def audit(limit=100):
     return _req("GET", f"/v1/audit?limit={limit}", timeout=10)
 
 
-def grant(minutes=15, scope=None, by="user:voice"):
-    return _req("POST", "/v1/grants", {"minutes": minutes, "scope": scope, "by": by}, timeout=10)
+def grant(minutes=15, scope=None, by="user:voice", builder=False):
+    return _req("POST", "/v1/grants", {"minutes": minutes, "scope": scope, "by": by, "builder": bool(builder)}, timeout=10)
 
 
 def grants():

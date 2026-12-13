@@ -5,6 +5,7 @@
   never     refused, whatever anyone clicks
 """
 import re
+from pathlib import Path
 
 READ, BROWSE, UI_INPUT, WRITE, EXEC, GATE = "read", "browse", "ui_input", "write", "exec", "gate"
 MEDIA, LAUNCH = "media", "launch"   # Phase 7: media keys, and opening an installed app by name
@@ -26,6 +27,8 @@ RISK_TAGS = [
     (re.compile(r"\b(remove-item|del|rm|rmdir|rd|erase)\b", re.I), "deletes data"),
     (re.compile(r"\b(set-itemproperty|new-itemproperty|reg\s+add|setx|netsh|sc\s+(config|stop)|schtasks)\b", re.I), "changes system configuration"),
     (re.compile(r"\b(send-mailmessage|smtp|mailto:)\b", re.I), "sends an external message"),
+    (re.compile(r"\b(taskkill|stop-process|kill)\b", re.I), "stops running programs"),
+    (re.compile(r"\b(clear-content|move-item|rename-item)\b|\s-force\b", re.I), "moves, renames or force-changes files"),
 ]
 
 
@@ -106,8 +109,61 @@ KEY_RISK = [(re.compile(r"(^|\+)(delete|f4)$"), "can delete or close things"),
             (re.compile(r"^ctrl\+(w|q)$"), "closes the current tab or window")]
 
 
+# ------------------------------------------------------------------ Phase 8: Python scripts, downloads, file writes
+# A script can do anything Python can, so this list is a speed bump, NOT a sandbox. The real protection is: approval by default,
+# a time-limited builder session, the audit log (every script is kept on disk), and Emergency Stop.
+# (The shell never-list above can not be reused here: its "format" would match every  "{}".format(x)  in normal code.)
+PY_NEVER_RE = re.compile(
+    r"(diskpart|bcdedit|restart-computer|shutdown(?:\.exe)?\s+/|\bformat\s+[a-z]:|\bmkfs\b|reg(?:\.exe)?\s+delete|\bnet\s+user\b|"
+    r"set-executionpolicy|windows[\\/]+system32|winreg\.(?:DeleteKey|DeleteValue)|InitiateSystemShutdown|ExitWindowsEx|"
+    # wiping the whole home folder or a whole drive, written in the usual ways (a variable holding it is NOT caught here, but any rmtree still asks)
+    r"rmtree\(\s*(?:(?:pathlib\.)?path\.home\(\)|os\.path\.expanduser\(\s*[\"']~[\"']\s*\)|"
+    r"os\.(?:environ\[\s*|getenv\(\s*)[\"'](?:userprofile|homepath|homedrive)[\"']\s*[\])]|r?[\"'][a-z]:[\\/]*[\"'])\s*[,)]|"
+    r"physicaldrive|[\"']/dev/sd[a-z])", re.I)
+
+PY_RISK_TAGS = [
+    (re.compile(r"(?:\bos\.(?:remove|unlink|rmdir|removedirs)\b|\bshutil\.rmtree\b|\bsend2trash\b|\.unlink\(|\.rmdir\()", re.I), "deletes data"),
+    (re.compile(r"\b(?:subprocess|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|Popen|pty\.spawn)\b", re.I), "starts other programs"),
+    (re.compile(r"\bctypes\b|\bwindll\b", re.I), "uses low-level system calls"),
+    (re.compile(r"\bpip3?\s+install|-m\s+pip\b|\bensurepip\b", re.I), "installs software"),
+    (re.compile(r"\b(?:winreg|setx|schtasks|netsh|SystemParametersInfo)\b|\breg\s+add\b", re.I), "changes system configuration"),
+    (re.compile(r"\b(?:smtplib|sendmail|ftplib|paramiko|twilio)\b|requests\.(?:post|put|patch)\b|socket\.socket|urlopen\([^)]*\bdata\s*=", re.I),
+     "sends data out of the laptop"),
+]
+
+# Files that start programs, and the agent's own code: writing them always asks, even inside a builder session.
+PROGRAM_EXT = {".bat", ".cmd", ".ps1", ".vbs", ".wsf", ".reg", ".exe", ".dll", ".msi", ".scr", ".lnk", ".hta", ".jar"}
+SELF_DIR = Path(__file__).resolve().parent.parent
+
+
+def _write_tags(path_str):
+    try:
+        from . import paths
+        p = paths.safe_path(path_str)
+    except Exception:
+        return []
+    tags = []
+    if p.exists():
+        tags.append("overwrites an existing file")
+    if p.suffix.lower() in PROGRAM_EXT:
+        tags.append("writes a program or script file")
+    if "startup" in [x.lower() for x in p.parts]:
+        tags.append("writes into a startup folder")
+    if p == SELF_DIR or SELF_DIR in p.parents:
+        tags.append("changes the agent's own code")
+    return tags
+
+
+def _download_tags(url):
+    from urllib.parse import urlparse
+    ext = Path(urlparse(str(url or "")).path).suffix.lower()
+    return ["downloads a program or script file"] if ext in PROGRAM_EXT else []
+
+
 def decide(klass: str, name: str, args: dict):
     """Returns (decision, reason). 'never' wins over everything."""
+    if name == "py_run" and PY_NEVER_RE.search(str(args.get("code", ""))):
+        return "never", "that script touches disks, boot settings, the registry or shutdown and will not run"
     if name == "terminal_run":
         cmd = str(args.get("command", ""))
         if NEVER_RE.search(cmd):
@@ -127,6 +183,13 @@ def risk_tags(name: str, args: dict):
     if name == "ui_hotkey":
         k = normalise_keys(args.get("keys", "")) or ""
         return [tag for rx, tag in KEY_RISK if rx.search(k)]
+    if name == "py_run":
+        code = str(args.get("code", ""))
+        return [tag for rx, tag in PY_RISK_TAGS if rx.search(code)]
+    if name == "fs_write":
+        return _write_tags(args.get("path", ""))
+    if name == "download_file":
+        return _download_tags(args.get("url", ""))
     if name != "terminal_run":
         return []
     cmd = str(args.get("command", ""))

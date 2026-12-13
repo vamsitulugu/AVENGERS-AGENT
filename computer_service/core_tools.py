@@ -36,14 +36,19 @@ SPEC = {
 DISPLAY = {"screenshot", "ui_inspect", "git_status", "git_diff", "browser_read", "screen_look", "app_list"}
 
 # Phase 7: reachable ONLY from strict voice rules (see avengers_core.RULE_ONLY_TOOLS); no hero lists them, so the model never sees them.
-RULE_ONLY = ("ui_hotkey", "ui_type", "ui_scroll", "ui_focus", "media_key", "autonomy_start", "autonomy_stop")
+RULE_ONLY = ("ui_hotkey", "ui_type", "ui_scroll", "ui_focus", "media_key", "autonomy_start", "autonomy_stop", "builder_start", "builder_stop")
 
 
 def _fmt(name, r):
     res = r.get("result") or {}
-    if name == "terminal_run" or name.startswith("git_"):
+    if name in ("terminal_run", "py_run") or name.startswith("git_"):
         head = f"exit code {res.get('exit_code')}" + (" (timed out)" if res.get("timed_out") else "")
-        return f"{head}\n{res.get('output', '')}".strip()
+        out = f"{head}\n{res.get('output', '')}".strip()
+        if res.get("hint"):
+            out += f"\nHINT: {res['hint']}"
+        return out
+    if name == "download_file":
+        return f"Downloaded {res.get('bytes', 0):,} bytes to {res.get('path')}"
     if name == "screenshot":
         return f"Screenshot saved: {res.get('path')} ({res.get('size')})"
     if name == "ui_inspect":
@@ -180,6 +185,7 @@ def install(core):
     _install_gate(core)
     _migrate_legacy(core)
     _install_hands(core)
+    _install_power(core)
 
 
 # Phase 7: well-known websites for when no app of that name is installed, and words that mean "the website, not the app".
@@ -275,5 +281,54 @@ def _install_hands(core):
     core.TOOLS["autonomy_start"] = (autonomy_start, core._tool("autonomy_start", "autonomy_start (rule-only)", {"minutes": {"type": "integer"}}, []))
     core.TOOLS["autonomy_stop"] = (autonomy_stop, core._tool("autonomy_stop", "autonomy_stop (rule-only)", {}, []))
 
+    def builder_start(minutes: int = 30) -> str:
+        try:
+            r = client.grant(minutes=int(minutes), scope=None, by="user:voice-builder", builder=True)
+        except client.ServiceDown as e:
+            return f"ERROR: computer service unavailable ({e}). Start it with start_computer_service.bat"
+        if not r.get("ok"):
+            return f"ERROR: {r.get('error')}"
+        return (f"Full control is on for {r['minutes']} minutes. I will run code and commands, create files, download and click "
+                "without asking. Deleting, installing, starting other programs, changing settings, sending data out and "
+                "anything on the never-list still need your yes. Say stop full control to end it.")
+
+    def builder_stop() -> str:
+        try:
+            r = client.revoke(by="user:voice-builder")
+        except client.ServiceDown as e:
+            return f"ERROR: computer service unavailable ({e})."
+        return "Full control is off. I will ask before every action again." if r.get("revoked") else "Full control was not on."
+    core.TOOLS["builder_start"] = (builder_start, core._tool("builder_start", "builder_start (rule-only)", {"minutes": {"type": "integer"}}, []))
+    core.TOOLS["builder_stop"] = (builder_stop, core._tool("builder_stop", "builder_stop (rule-only)", {}, []))
+
     core.RULE_ONLY_TOOLS |= set(RULE_ONLY)
-    core.DISPLAY_TOOLS |= {"autonomy_start", "autonomy_stop"}
+    core.DISPLAY_TOOLS |= {"autonomy_start", "autonomy_stop", "builder_start", "builder_stop"}
+
+
+def _install_power(core):
+    """Phase 8. The general-purpose tools: any job no ready-made tool covers is done by writing a short script and running it."""
+    def run_python(code: str, timeout: int = 60, cwd: str = "") -> str:
+        args = {"code": str(code)}
+        if timeout:
+            args["timeout"] = int(timeout)
+        if cwd:
+            args["cwd"] = str(cwd)
+        return invoke(core, "py_run", args)
+
+    def download_file(url: str, folder: str = "") -> str:
+        return invoke(core, "download_file", {"url": str(url), **({"folder": str(folder)} if folder else {})})
+
+    core.TOOLS["run_python"] = (run_python, core._tool(
+        "run_python",
+        "Do ANYTHING no other tool covers: write a short Python 3 script and run it on this laptop. Use print() to show the result; "
+        "you get the printed output or the error text back, so if it fails read the error, fix the code and call again. Standard library "
+        "first (os, pathlib, shutil, json, csv, zipfile, urllib, subprocess, ctypes, sqlite3, datetime). If an import is missing, the error "
+        "tells you how to install it. Paths: use pathlib.Path.home(). Keep each script small and focused.",
+        {"code": S, "timeout": {"type": "integer"}, "cwd": S}, ["code"]))
+    core.TOOLS["download_file"] = (download_file, core._tool(
+        "download_file", "Download a file from an http(s) link into the Downloads folder (or folder). Never overwrites.", {"url": S, "folder": S}, ["url"]))
+    for hero, tools in (("IRON_MAN", ("run_python",)), ("HULK", ("run_python", "download_file")), ("BLACK_WIDOW", ("download_file",))):
+        for t in tools:
+            if hero in core.SPECIALISTS and t not in core.SPECIALISTS[hero]["tools"]:
+                core.SPECIALISTS[hero]["tools"].append(t)
+    core.DISPLAY_TOOLS |= {"download_file"}

@@ -80,13 +80,24 @@ class Brain(unittest.TestCase):
         self.assertFalse(actions[0][2])
         self.assertEqual(self.ran, [])
 
-    def test_three_failures_in_a_row_ends_with_an_honest_explanation(self):
+    def test_failures_get_one_think_differently_push_then_end_with_an_honest_explanation(self):
+        # Phase 8: after 3 failures in a row the Brain is told to think WHY and change approach; after 5 it stops and explains.
         core.TOOLS.setdefault("bad", (lambda **k: "", {"type": "function", "function": {"name": "bad", "description": "", "parameters": {}}}))
         with mock.patch.object(core, "brain_tools", lambda t="", e=(): ["bad", "get_time"]):
-            s = Script(call("bad", n=1), call("bad", n=2), call("bad", n=3), say("The app is not installed and I could not open it."))
+            s = Script(*[call("bad", n=i) for i in range(1, 6)], say("The app is not installed and I could not open it."))
             reply, actions = self.run_with(s, "do the impossible")
         self.assertTrue(reply.startswith("Stopped: The app is not installed"))
-        self.assertEqual(len(actions), 3)
+        self.assertEqual(len(actions), 5)
+        pushed = [m["content"] for m in s.seen[3] if m.get("role") == "user" and "completely different approach" in m.get("content", "")]
+        self.assertEqual(len(pushed), 1)   # the push came once, after the third failure
+
+    def test_a_different_approach_after_failures_can_still_win(self):
+        core.TOOLS.setdefault("bad", (lambda **k: "", {"type": "function", "function": {"name": "bad", "description": "", "parameters": {}}}))
+        with mock.patch.object(core, "brain_tools", lambda t="", e=(): ["bad", "get_time"]):
+            s = Script(call("bad", n=1), call("bad", n=2), call("bad", n=3), call("get_time"), say("It is done."))
+            reply, actions = self.run_with(s, "do the impossible")
+        self.assertEqual(reply, "It is done.")
+        self.assertEqual([a[2] for a in actions], [False, False, False, True])
 
     def test_it_gives_up_after_the_step_limit(self):
         with mock.patch.object(core, "BRAIN_STEPS", 3):

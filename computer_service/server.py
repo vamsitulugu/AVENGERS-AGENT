@@ -103,7 +103,8 @@ def create_app(token=None, engine=None):
     @app.post("/v1/grants", dependencies=[Depends(auth)])
     def start_grant(body: dict):
         sc = body.get("scope")
-        return eng.grant(sc if isinstance(sc, list) else None, body.get("minutes", 15), str(body.get("by", ""))[:40])
+        return eng.grant(sc if isinstance(sc, list) else None, body.get("minutes", 15), str(body.get("by", ""))[:40],
+                         builder=body.get("builder") is True)
 
     @app.delete("/v1/grants", dependencies=[Depends(auth)])
     def end_grants(by: str = ""):
