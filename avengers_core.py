@@ -1502,6 +1502,8 @@ def _clause(text, default_target=None):
         if mt and mt.group(1).lower() in APPS:
             target, body = mt.group(1).lower(), body[:mt.start()]
         body = re.sub(r"^(?:the\s+)?(?:text|word|words|message)\s+", "", body, flags=re.I).strip().strip("\"'")
+        if re.match(r"^(?:something|anything)\s+(?:about|on|regarding)\b", body, re.I):
+            return None   # you want text WRITTEN, not these words typed
         if re.match(r"^(?:a|an|the)?\s*(?:note|file|report|email|script|code|essay|letter|program|summary)\b", body, re.I):
             return None  # not "type this text", let the specialists handle it
         if body.lower() in ("it", "that", "this", "the same", "same", "same thing", "the same thing"):
@@ -1784,21 +1786,27 @@ def parse_compose(text):
     rest = re.sub(r"\s+(?:in|into|on)\s+(?:the\s+)?notepad\b", "", m.group(1), flags=re.I)
     n = re.search(r"\b(\d{1,3})\s*(?:lines?|sentences?)\b", rest, re.I)
     kind = re.search(r"\b(par\w*graphs?|essay|story|poem|summary|letter|article|speech)\b", rest, re.I)
-    if not (n or kind):
+    vague = re.match(r"\s*(?:(?:something|anything|some(?:\s+(?:text|content|lines|words|information|info))?|"
+                     r"a\s+few\s+(?:lines|words|sentences))\s+)?(?:about|on|regarding)\s+\w", rest, re.I)
+    if not (n or kind or vague):
         return None   # short exact text is handled by the normal 'type ...' rule
     if n:
         count = int(n.group(1))
+    elif not kind:
+        count = DEFAULT_LINES["paragraph"]      # "write something about X"
     else:
         k = kind.group(1).lower()
         count = DEFAULT_LINES["paragraph" if k.startswith("par") else k.rstrip("s") if k.rstrip("s") in DEFAULT_LINES else "paragraph"]
     about = re.search(r"\b(?:about|on|regarding)\s+(.+?)[\s.!?]*$", rest, re.I | re.S)
-    topic = about.group(1).strip() if about else "the Avengers superhero team and what makes them strong together"
+    topic = re.split(r"[.!?]\s+", about.group(1).strip())[0] if about else "the Avengers superhero team and what makes them strong together"
     return max(1, min(count, 120)), topic[:200]
 
 
 def _generate_lines(topic, n):
     lines, seen, tries, t0 = [], set(), 0, time.time()
     while len(lines) < n and tries < n // 4 + 6:
+        if cancelled():
+            break
         tries += 1
         k = min(10, n - len(lines))
         prev = " ".join(lines[-3:])
@@ -1832,7 +1840,9 @@ def run_compose(user_text, n, topic, chat_log):
     if ok:
         time.sleep(1.5)
         lines = _generate_lines(topic, n)
-        if len(lines) < max(1, n // 2):
+        if cancelled():       # you said stop while it was writing: type nothing
+            actions.append(("compose", {"lines": n}, False, "ERROR: stopped by you."))
+        elif len(lines) < max(1, n // 2):
             actions.append(("compose", {"lines": n}, False, f"ERROR: the model only produced {len(lines)} usable lines."))
         else:
             body = "\n".join(lines[:n])
@@ -1849,7 +1859,10 @@ def run_compose(user_text, n, topic, chat_log):
         bad = next(a for a in actions if not a[2])
         reason = re.sub(r"^(ERROR|DENIED|BLOCKED)\W*", "", bad[3].splitlines()[0])[:120]
         reply = f"{bad[0].replace('_', ' ')} failed. {reason}"
-    present("HULK", "compose: the model writes, Hulk types", user_text, reply, actions, chat_log)
+    how = "compose: the model writes, Hulk types"
+    if cancelled():      # your stop is not a failure: no "that did not work" speech
+        reply, how = "Stopped. I did not type anything." if actions[-1][0] == "compose" else "Stopped.", "voice rule: stopped"
+    present("HULK", how, user_text, reply, actions, chat_log)
 
 
 # ---------------------------------------------------------------- calling a character by name: "Hulk, open notepad"

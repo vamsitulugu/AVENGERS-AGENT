@@ -26,7 +26,8 @@ def fix_misheard(text):
 
 _REQ_START = (r"(?:is|are|was|do|does|did|can|could|will|would|should|what|what's|whats|where|when|who|why|how|which|"
               r"please|open|close|find|search|show|tell|check|create|make|add|list|read|write|play|start|run|launch|send|set|"
-              r"remind|copy|move|rename|look|get|give|take|turn|explain|summari[sz]e|translate|delete|remove|organi[sz]e)")
+              r"remind|copy|move|rename|look|get|give|take|turn|explain|summari[sz]e|translate|delete|remove|organi[sz]e|"
+              r"type|save|click|press|scroll|switch|download|change|edit|paste|select|print|increase|decrease)")
 
 
 def looks_like_request(text):
@@ -34,6 +35,10 @@ def looks_like_request(text):
     word, or ends with '?'). Used in hands-free mode while the agent is awake, so a follow-up the strict rules do not
     know word-for-word is still answered instead of being dropped. Room chatter does not match this."""
     t = (text or "").strip()
+    t = re.sub(r"^\W*(?:(?:and|then|also|so|now|okay|ok|um|uh|can you|could you|please|i (?:want|need) you to)\b[\s,]*)+", "", t, flags=re.I)
+    # a short follow-up that starts with a clear action: "close it", "save that", "scroll down"
+    if len(t.split()) >= 2 and re.match(r"\W*(?:open|close|type|write|save|delete|click|press|scroll|minimi[sz]e|maximi[sz]e|pause|resume|mute|unmute)\b", t, re.I):
+        return True
     if len(t.split()) < 3:
         return False
     return bool(re.match(r"\W*" + _REQ_START + r"\b", t, re.I) or t.endswith("?"))

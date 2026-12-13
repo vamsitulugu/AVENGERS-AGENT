@@ -290,6 +290,11 @@ class Ears:
         self._res_base = 0.0
         self.aec_barges = 0
         self._barged = False
+        # talk-over that works before (or without) a trained canceller: how loud the hero normally is in YOUR mic
+        self.talkover = os.environ.get("AVENGERS_TALKOVER", "1") != "0"
+        self._refs = collections.deque(maxlen=15)                       # speaker loudness, last 0.6 s (covers the delay)
+        self._hist = collections.deque(maxlen=int(0.8 / BLOCK_SECONDS))  # so the start of your sentence is not lost
+        self._leak, self._learned, self._over, self._ref_seen, self._now_ref = 0.0, 0, 0, False, None
 
     # ---- control
     def start(self):
@@ -312,10 +317,12 @@ class Ears:
         self._speaking = True
         self._barged = False
         self._barge_loud = 0
-        self.ep.reset()
+        self._over = 0
+        if not (self.ep.speaking and self.ep._loud * BLOCK_SECONDS >= 0.4):   # keep a sentence you already started
+            self.ep.reset()
         self._set("muted")
 
-    def unmute(self, tail=0.6):
+    def unmute(self, tail=0.35):
         """Hero finished. A short tail is still ignored so the end of the speaker sound is not heard."""
         if self._barged:                  # you talked over the hero: what you are saying right now must not be thrown away
             self._barged = False
@@ -328,8 +335,6 @@ class Ears:
 
     def feed_reference(self, audio, rate):
         """A hero starts playing `audio` (mono float samples at `rate`). Called right before the sound goes out."""
-        if not self.aec_on:
-            return
         try:
             import numpy as np
             a = np.asarray(audio, dtype=np.float32).reshape(-1)
@@ -338,6 +343,7 @@ class Ears:
                 a = np.interp(np.linspace(0, len(a) - 1, n), np.arange(len(a)), a).astype(np.float32)
             with self._ref_lock:
                 self._ref, self._ref_pos = a, 0
+                self._ref_seen = True
         except Exception:
             pass
 
@@ -364,10 +370,10 @@ class Ears:
 
     def _clean(self, block):
         """Mic block -> mic block with the hero's own voice subtracted (unchanged when nothing is playing)."""
-        if not self.aec_on or len(block) != BLOCK:
+        if len(block) != BLOCK:
             return block
-        ref = self._ref_block()
-        if ref is None:
+        ref = self._now_ref = self._ref_block()
+        if ref is None or not self.aec_on:
             return block
         try:
             return self.aec.process(block, ref)
@@ -388,6 +394,34 @@ class Ears:
             self._res_base = 0.95 * self._res_base + 0.05 * level
         self._barge_loud = self._barge_loud + 1 if rise else 0
         return self._barge_loud * BLOCK_SECONDS >= 0.32
+
+    def _level_barge(self, raw):
+        """You are louder than the hero normally sounds in your mic. Learns that level from the first second of playback."""
+        level = _rms(raw)
+        thr = max(float(os.environ.get("AVENGERS_TALKOVER_LEVEL", "0.025")), self.ep.floor * 6)
+        if self._now_ref is None:      # nothing is playing (the voice is still being prepared): plain speech detection
+            self._refs.clear()
+            rise = self._ref_seen and level > thr     # only if we can tell when the speakers are playing
+        else:
+            self._refs.append(_rms(self._now_ref))
+            loud = max(self._refs)
+            thr = max(thr, float(os.environ.get("AVENGERS_TALKOVER_RATIO", "2.0")) * self._leak * loud)
+            rise = self._learned >= 25 and level > thr
+            if not rise and loud > 0.01:
+                self._leak = max(level / loud, self._leak * 0.995)
+                self._learned += 1
+        self._over = self._over + 1 if rise else max(0, self._over - 1)
+        return self._over * BLOCK_SECONDS >= 0.28
+
+    def _take_over(self, chunks):
+        """Stop the hero and carry on recording what you are saying."""
+        self._over = self._barge_loud = 0
+        self._barged, self._speaking = True, False
+        if self.on_barge:
+            self.on_barge()
+        self.ep.speaking, self.ep._chunks = True, chunks
+        self.ep._loud, self.ep._silent = max(self.ep.onset_blocks, self.ep._loud), 0
+        self._set("hearing")
 
     def _drain(self):
         try:
@@ -458,31 +492,20 @@ class Ears:
                 continue
             raw = block
             block = self._clean(raw)               # hero's own sound removed (when a reference is playing)
+            self._hist.append(block)
             if self._speaking:
-                if self.aec_ready():
-                    self.ep._pre.append(block)
-                    if self._aec_barge(raw, block):   # you are talking over a hero and the canceller can tell
-                        self._barge_loud = 0
-                        self.aec_barges += 1
-                        self._barged = True
-                        if self.on_barge:
-                            self.on_barge()
-                        self._speaking = False
-                        self.ep.speaking, self.ep._chunks = True, list(self.ep._pre)
-                        self.ep._loud, self.ep._silent = self.ep.onset_blocks, 0
-                        self._set("hearing")
-                elif self.barge_in:
+                if self.ep.speaking:                      # you were already talking when he started: he yields
+                    self.ep._chunks.append(block)
+                    self._take_over(self.ep._chunks)
+                elif self.aec_ready() and self._aec_barge(raw, block):
+                    self.aec_barges += 1
+                    self._take_over(list(self._hist))
+                elif self.barge_in and not self.aec_ready():
                     self._barge_loud = self._barge_loud + 1 if _rms(block) > max(barge_thr, self.ep.floor * 8) else 0
-                    self.ep._pre.append(block)
                     if self._barge_loud * BLOCK_SECONDS >= 0.4:   # real speech over the hero, not a click
-                        self._barge_loud = 0
-                        self._barged = True
-                        if self.on_barge:
-                            self.on_barge()
-                        self._speaking = False
-                        self.ep.speaking, self.ep._chunks = True, list(self.ep._pre)
-                        self.ep._loud, self.ep._silent = self.ep.onset_blocks, 0
-                        self._set("hearing")
+                        self._take_over(list(self._hist))
+                elif self.talkover and not self.aec_ready() and self._level_barge(raw):
+                    self._take_over(list(self._hist))
                 continue
             if time.time() < self._muted_until:
                 continue

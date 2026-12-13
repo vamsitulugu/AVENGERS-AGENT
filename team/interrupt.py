@@ -31,10 +31,18 @@ _YES = re.compile(r"^\W*(?:yes|yeah|yep|yup|sure|ok|okay|approve|approved|allow|
 _NO = re.compile(r"^\W*(?:no|nope|nah|stop|cancel|deny|denied|reject|don'?t|do not|never mind)"
                  r"(?:\W+(?:please|do it|that|deny it|reject it|it))?\W*$", re.I)
 _EMERGENCY = re.compile(r"\b(emergency stop|stop everything|kill switch|kill everything|freeze everything|panic)\b", re.I)
-_STOP = re.compile(r"^\W*(?:(?:ok(?:ay)?|hey|please)\W+)?(?:stop|cancel|abort|wait|hold on|hang on|never ?mind|enough|quiet|"
-                   r"stop (?:that|it|this|talking|working|doing that|what you'?re doing)|"
-                   r"cancel (?:that|it|this|the task)|that'?s wrong|not that|wrong)"
-                   r"(?:\W+(?:please|now|jarvis|boss))?\W*$", re.I)
+_STOP_WORDS = (r"(?:stop(?: (?:that|it|this|talking|speaking|working|typing|writing|the (?:task|job)|doing (?:that|this|it)|what you(?:'?re| are) doing))?|"
+               r"cancel(?: (?:that|it|this|the (?:task|job)))?|abort|wait|hold on|hang on|never ?mind|enough|quiet|that'?s wrong|not that|wrong)")
+_STOP = re.compile(r"^\W*" + _STOP_WORDS + r"(?:\W+(?:" + _STOP_WORDS + r"|please|now|right now|jarvis|boss))*\W*$", re.I)
+# words people (and the speech model) put in front of "stop": "And stop it.", "Okay, can you stop?"
+_LEAD = re.compile(r"^\W*(?:(?:and|so|um+|uh+|oh|well|ok(?:ay)?|hey|no|please|just|now|then|can you|could you|will you|you can)\b[\s,.!?-]*)+", re.I)
+
+
+def is_stop(text):
+    """True for a short "stop" sentence, however it starts."""
+    return bool(_STOP.match(_LEAD.sub("", (text or "").strip())))
+
+
 _CORRECT = re.compile(r"^\W*(?:(?:no|nope|wait|hold on|hang on|actually|sorry|not that|wrong|stop|i meant|i said|i mean|"
                       r"change (?:it|that) to|make it|instead|rather|correction)\b[\s,.:;-]*)+(?P<rest>.+)$", re.I | re.S)
 _CORRECT_LEAD = re.compile(r"^\W*(?:no|nope|wait|hold on|hang on|actually|sorry|not that|wrong|stop|i meant|i said|i mean|"
@@ -66,7 +74,7 @@ def classify(text, busy=False, speaking=False, pending_voice_ok=0, pending=0):
         return "emergency", None
     if not (busy or speaking):
         return None, None
-    if _STOP.match(text):
+    if is_stop(text):
         return "stop", None
     m = _CORRECT.match(text)
     if m and _CORRECT_LEAD.match(text):

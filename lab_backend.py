@@ -452,6 +452,7 @@ class Backend:
             avengers_voice.stop_speaking()
         except Exception:
             pass
+        self.awake_until = time.time() + AWAKE_SECONDS     # what you are saying now needs no wake word
         self.note("  (you talked over him: listening)")
 
     def _stop_ears(self):
@@ -523,7 +524,8 @@ class Backend:
         core = self._m.core
         if not heard or heard.lower().strip(" .!?,") in self._m.voice_engine.NOISE_TEXT:
             return False
-        if interrupt.is_echo(heard, self._echo_lines()):
+        said = (core.parse_wake(heard) if hasattr(core, "parse_wake") else None) or heard
+        if not interrupt.is_stop(said) and interrupt.is_echo(heard, self._echo_lines()):
             self.note(f"  (ignored: that was a hero's own voice: {heard[:50]})")
             return True
         text = (core.parse_wake(heard) or heard) if hasattr(core, "parse_wake") else heard
@@ -532,7 +534,10 @@ class Backend:
         one = len(pend) == 1
         kind, rest = interrupt.classify(text, busy=self.busy, speaking=self.speaking,
                                         pending_voice_ok=1 if (one and len(low) == 1) else 0, pending=1 if one else 0)
-        if kind in ("stop", "correct"):          # same rule as every command: you must have called the heroes recently
+        working = self.busy or self.speaking
+        # stopping is always safe, so a bare "stop" never needs the wake word while something is running.
+        # A correction starts a NEW job, so it still needs one (or the awake window).
+        if kind == "correct" or (kind == "stop" and not working):
             called = core.parse_wake(heard) is not None or bool(core.parse_address(heard))
             if not (called or time.time() < self.awake_until):
                 return False
@@ -541,7 +546,7 @@ class Backend:
                       else f"  ({len(pend)} requests are waiting: use the Approvals card)")
             self._say_bg("That one needs the screen." if one else "Several requests are waiting. Please use the screen.")
             return True
-        if kind == "deny" and interrupt._STOP.match(text):
+        if kind == "deny" and interrupt.is_stop(text):
             kind = "stop"                        # "stop" on an open question means: refuse it AND drop the job
         if kind in ("approve", "deny"):
             ok = kind == "approve"
@@ -563,6 +568,10 @@ class Backend:
             self._cancel_current("stop")
             self._say_bg("Stopped.")
             return True
+        if kind is None and not working and not pend and interrupt.is_stop(text) and not self._m.voice_rules.waiting():
+            if core.parse_wake(heard) is not None or time.time() < self.awake_until:
+                self.note("  (nothing is running right now, so there is nothing to stop)")
+                return True
         if kind == "correct":
             self.note(f"  Voice: correction - dropping the current job. New order: {rest}")
             self._cancel_current("correction")
@@ -625,15 +634,19 @@ class Backend:
         if talk:  # hands-free: only act when called, or shortly after you were just talking to us
             called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
             from team.mishear import is_command, looks_like_request
-            if not (called or m.voice_rules.waiting() or time.time() < self.awake_until):
+            # a long job must not put the heroes to sleep: you are still in the conversation while they work or talk
+            if not (called or m.voice_rules.waiting() or self.busy or self.speaking or time.time() < self.awake_until):
                 if is_command(heard):
                     self.note(f"  (not called yet: say 'Hey Avengers' or a hero's name first. Heard: {heard[:60]})")
                 return None
-            if not (called or m.voice_rules.waiting() or is_command(heard) or looks_like_request(heard)
+            anything = os.environ.get("AVENGERS_OPEN_MIC", "0") == "1" and len(heard.split()) >= 3  # opt-in: no chatter filter
+            if not (called or anything or m.voice_rules.waiting() or is_command(heard) or looks_like_request(heard)
                     or re.match(r"\W*(?:gather|assemble|yes|no|in the (?:morning|evening)|at night)\b", heard, re.I)):
                 self.note(f"  (ignored, not a command: {heard[:60]})")  # chatter never reaches the AI model
                 return None
             self.awake_until = time.time() + AWAKE_SECONDS
+            if cmd is None:                      # "and then close it" -> "close it"
+                heard = re.sub(r"^\W*(?:(?:and|then|also|so|now)\b[\s,]*)+(?=\w)", "", heard, flags=re.I)
         return cmd or heard
 
     def _heard(self, cmd):

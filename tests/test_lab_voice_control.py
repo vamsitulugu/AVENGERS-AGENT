@@ -10,7 +10,7 @@ import avengers_voice
 import lab_backend
 import voice_engine
 from lab_bridge import LabState
-from team import interrupt
+from team import interrupt, voice_rules
 
 LOW = "Click control 'Save' in window 'Notepad'"
 RISKY = "Run command in ~:\n    pip install x"
@@ -50,7 +50,7 @@ class Control(unittest.TestCase):
         interrupt.CANCEL.clear()
         avengers_voice.SPOKEN.clear()
         self.client = FakeClient()
-        m = SimpleNamespace(core=core, voice_engine=voice_engine, client=self.client)
+        m = SimpleNamespace(core=core, voice_engine=voice_engine, client=self.client, voice_rules=voice_rules)
         self.b = lab_backend.Backend(LabState(), modules=m)
         self.b.ready = True
         self.patches = [mock.patch.object(core, "say", lambda *a, **k: None), mock.patch.object(core, "log", lambda *a, **k: None)]
@@ -130,10 +130,23 @@ class Control(unittest.TestCase):
             left.append(self.b.jobs.get_nowait())
         self.assertEqual(left, [("panels",)])         # the panel refresh survives, the real job does not
 
-    def test_stop_from_a_stranger_is_ignored(self):
+    def test_stop_works_during_a_long_job_without_the_wake_word(self):
         self.busy()
-        self.b.awake_until = 0                          # nobody called the heroes lately
-        self.assertFalse(self.b._voice_control("stop"))
+        self.b.awake_until = 0                          # the job has run longer than the awake window
+        self.assertTrue(self.b._voice_control("And stop it."))
+        self.assertTrue(interrupt.cancelled())
+
+    def test_correction_from_a_stranger_is_still_ignored(self):
+        self.busy()
+        self.b.awake_until = 0
+        self.assertFalse(self.b._voice_control("no, I meant open notepad"))
+        self.assertFalse(interrupt.cancelled())
+
+    def test_stop_after_the_job_finished_is_answered_not_dropped(self):
+        self.b.awake_until = time.time() + 60
+        from team import voice_rules
+        voice_rules.PENDING = voice_rules.ALARM = None   # another test may have left a question open
+        self.assertTrue(self.b._voice_control("And stop it."))
         self.assertFalse(interrupt.cancelled())
 
     def test_stop_with_the_wake_word_works_even_when_not_awake(self):
