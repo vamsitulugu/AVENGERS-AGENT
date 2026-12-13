@@ -106,7 +106,28 @@ export function createPanel(focus, IDS, META) {
   const main = el('main', {}, el('b', { textContent: 'AGENT SELECTOR' }), heroRow, asks,
     el('section', {}, el('div', { className: 'bar' }, title, plan), log, wave),
     el('div', { className: 'row send' }, mic, input, go));
-  root.append(header, nav, main);
+  // Face gate: the whole panel under the banner is blurred and locked until your face is recognised; loading goes on behind it
+  const gBig = el('h1'), gSub = el('p'), gLoad = el('ul'), gBtns = el('div', { className: 'row' });
+  const gate = el('div', { id: 'gate' }, el('div', { className: 'gbox' }, el('div', { className: 'gring' }), gBig, gSub, gLoad, gBtns));
+  root.append(header, nav, main, gate);
+  root.classList.add('locked'); nav.inert = main.inert = true;   // locked from the first frame, so nothing flashes before the first poll
+  let skipped = false, welcomeAt = 0; const gateSince = Date.now();
+  const gateBtn = (text, fn) => btn(text, fn, 'gbtn');
+  const setGate = (s) => {
+    const f = s.face || {}, st = f.state || 'idle', ok = st === 'ok', bad = st === 'fail' || st === 'none' || !!s.init_error;
+    let locked = !!s.gate && !ok && !skipped;
+    if (ok && s.gate && !skipped) { if (!welcomeAt) welcomeAt = Date.now(); locked = Date.now() - welcomeAt < 1100; }   // show "Welcome" for a moment, then open
+    gate.style.top = header.offsetHeight + 'px';
+    root.classList.toggle('locked', locked); nav.inert = main.inert = locked;
+    gate.classList.toggle('on', locked); gate.dataset.state = ok ? 'ok' : bad ? 'bad' : 'wait';
+    if (!locked) return;
+    gBig.textContent = ok ? 'WELCOME, ' + (f.name || 'BOSS').toUpperCase() : s.init_error ? 'AGENTS DID NOT START' : st === 'fail' ? (f.text === 'Access denied' ? 'FACE NOT RECOGNISED' : 'SCAN FAILED') : st === 'none' ? 'NO FACE SAVED YET' : 'SCAN YOUR FACE';
+    gSub.textContent = ok ? 'Access granted' : s.init_error ? s.init_error : st === 'fail' ? (f.text || '') + '. Look straight at the camera in good light.' : st === 'none' ? 'Press Skip, then use ENROLL FACE (bottom left of the lab).' : !s.ready ? 'Starting up… the camera opens in a moment' : 'Look at the camera';
+    const L = s.loaded || {};
+    gLoad.replaceChildren(...[['Agents', L.agents], ['Speech model', L.speech]].map(([n, d]) => el('li', { className: d ? 'done' : '', textContent: (d ? '✓ ' : '… ') + n })));
+    const keys = (bad || Date.now() - gateSince > 25000) && !ok ? [...(s.ready && st === 'fail' ? [gateBtn('Try again', () => post('autoscan', { retry: true }))] : []), gateBtn('Skip for now', () => { skipped = true; post('skipface'); setGate(snap); })] : [];
+    gBtns.replaceChildren(...keys);
+  };
   addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); } });
   setInterval(() => { clock.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }, 1000);
   // typing here must not move the camera
@@ -115,6 +136,7 @@ export function createPanel(focus, IDS, META) {
 
   const apply = (s) => {
     snap = s;
+    setGate(s);
     if (s.epoch !== epoch) { epoch = s.epoch; rows.clear(); folds.clear(); if (tab === 'Home') log.replaceChildren(); }
     const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     for (const [id, node] of rows) if (id < s.first) { node.remove(); rows.delete(id); }
@@ -161,6 +183,7 @@ export function createPanel(focus, IDS, META) {
     }
     if (tab === 'Tasks' || tab === 'Memory') show(tab);
   };
+  setInterval(() => { if (welcomeAt && snap.gate) setGate(snap); }, 300);
   const poll = async () => {
     try {
       const s = await (await fetch('/api/panel?since=' + since)).json();

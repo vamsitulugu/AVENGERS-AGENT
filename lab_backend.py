@@ -100,6 +100,8 @@ class Backend:
         self.prefill = {"id": 0, "text": ""}
         self.ears, self.waiting_heard, self.awake_until = None, [], 0.0
         self.auto_face_started = False
+        self.gate = os.environ.get("AVENGERS_FACE_GATE", "1") != "0"   # the panel stays blurred until your face is recognised (set AVENGERS_FACE_GATE=0 to turn off)
+        self.face_running, self.talk_started = False, False
         self._noise, self._mic_job = None, False
         self._old_io = None
         self._plan_timer = None
@@ -227,15 +229,29 @@ class Backend:
                 self.toggle("telugu", True)
         except Exception:
             pass
-        if os.environ.get("AVENGERS_AUTOTALK", "1") != "0":  # start hands-free: just say "Hey Avengers"
-            threading.Timer(2.5, lambda: self.toggle("talk", True)).start()
+        if self.gate:
+            self.auto_face()  # camera opens now; the speech model keeps loading in the background meanwhile
+        else:
+            self._start_talk_later(2.5)
         self._bump()
+
+    def _start_talk_later(self, delay):
+        """Hands-free mode (just say "Hey Avengers"), once, and only after the face scan let you in."""
+        if self.talk_started or os.environ.get("AVENGERS_AUTOTALK", "1") == "0":
+            return
+        self.talk_started = True
+        threading.Timer(delay, lambda: self.toggle("talk", True)).start()
+
+    def skip_face(self):
+        self._start_talk_later(1.0)
+        return {"ok": True}
 
     def _preload_speech(self):
         try:
             self._m.core._load_whisper()
         except Exception:
             pass  # the mic button reports the problem
+        self._bump()  # the scan screen shows "Speech model ready"
 
     # ------------------------------------------------------------------ agent events -> characters + plan line
     def _hook(self, kind, info):
@@ -278,33 +294,45 @@ class Backend:
         self._handle(text)
         return {"ok": True}
 
-    def auto_face(self):
-        """Called once by the lab page when Iron Man is on screen: scan the boss's face without any button or typing."""
+    def auto_face(self, retry=False):
+        """Scan the boss's face without any button or typing. Starts by itself when the agents are up; `retry` runs it again after a failed scan."""
         if not self.ready:
             return {"ok": False, "error": "not ready"}
-        if self.auto_face_started:
+        if self.face_running or (self.auto_face_started and not retry):
             return {"ok": True, "already": True}
-        self.auto_face_started = True
+        self.auto_face_started = self.face_running = True
         self._submit_job(("fn", self._auto_face_job))
         return {"ok": True}
 
     def _auto_face_job(self):
-        from team import vision
-        core = self._m.core
-        core.emit("route", label="IRON_MAN")
-        msg = vision.make_tools(core)[0](via_rule="1")
-        user = vision.LAST.get("name")
-        if msg == vision.GREETING and user:
-            self.note(f"FACE ID: {user} recognised. Access granted.", "ok")
-            self._add("agent", "IRON_MAN", msg)
-            if core.VOICE_ON:
-                try:
-                    core.say("IRON_MAN", msg)
-                except Exception:
-                    pass
-        else:
-            self.note("FACE ID: " + msg, "bad")
-        core.emit("idle")
+        try:
+            from team import vision
+            core = self._m.core
+            core.emit("route", label="IRON_MAN")
+            msg = vision.make_tools(core)[0](via_rule="1")
+            user = vision.LAST.get("name")
+            if msg == vision.GREETING and user:
+                self.note(f"FACE ID: {user} recognised. Access granted.", "ok")
+                self._add("agent", "IRON_MAN", msg)
+                self._start_talk_later(1.0)
+                if core.VOICE_ON:
+                    try:
+                        core.say("IRON_MAN", msg)
+                    except Exception:
+                        pass
+            else:
+                self.note("FACE ID: " + msg, "bad")
+            core.emit("idle")
+        except Exception as e:  # never leave the screen stuck on "scanning"
+            self.note(f"FACE ID: scan could not run ({type(e).__name__}: {e})", "bad")
+            try:
+                from team import vision
+                vision.LAST.update(state="fail", name="", text="Camera error")
+            except Exception:
+                pass
+        finally:
+            self.face_running = False
+            self._bump()
 
     def _handle(self, text):
         core, low = self._m.core, text.lower()
@@ -964,4 +992,5 @@ class Backend:
                     "tail": self._tail, "ready": self.ready, "init_error": self.init_error, "version": self.version, "model": self.model,
                     "busy": self.busy, "forced": self.forced, "plan": self.plan_text, "tasks": self.tasks, "memory": self.memory,
                     "ollama": self.ollama, "approvals": self.approvals, "toggles": dict(self.toggles), "mic": self.mic, "speaking": self.speaking,
-                    "prompts": list(self.prompts.values()), "prefill": self.prefill, "face": self._face()}
+                    "prompts": list(self.prompts.values()), "prefill": self.prefill, "face": self._face(), "gate": self.gate,
+                    "loaded": {"agents": self.ready, "speech": bool(self._m and getattr(self._m.core, "_whisper", None))}}
