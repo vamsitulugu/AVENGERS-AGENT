@@ -11,7 +11,7 @@ import time
 import uuid
 from collections import OrderedDict
 
-from . import actions, paths, policy
+from . import actions, paths, policy, verify
 from .ui import ActionError
 
 APPROVAL_TTL = 600      # seconds a pending request stays valid
@@ -311,6 +311,7 @@ class Engine:
         timer = threading.Timer(ACTION_TIMEOUT, on_timeout)
         timer.daemon = True
         timer.start()
+        before = verify.snapshot(spec.name, args)
         try:
             result, err = spec.handler(args, ctx), ""
         except (ActionError, PermissionError) as e:
@@ -330,6 +331,15 @@ class Engine:
             return self._finish(base, "cancelled", result, "cancelled by user", t0)
         if err:
             return self._finish(base, "failed", None, err, t0)
+        if ctx.ok:   # Phase 10: look at the outcome before calling it done
+            try:
+                problem, note = verify.check(spec.name, args, result, before)
+            except Exception:
+                problem, note = "", ""   # a broken checker never breaks an action
+            if problem:
+                return self._finish(base, "failed", result, "it ran, but the check failed: " + problem, t0)
+            if note and isinstance(result, dict):
+                result["verified"] = note
         return self._finish(base, "completed" if ctx.ok else "failed", result, t0=t0,
                             error="" if ctx.ok else "the command ran but reported failure (see result)")
 

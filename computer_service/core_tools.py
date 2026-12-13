@@ -48,7 +48,7 @@ def _fmt(name, r):
             out += f"\nHINT: {res['hint']}"
         return out
     if name == "download_file":
-        return f"Downloaded {res.get('bytes', 0):,} bytes to {res.get('path')} (checked: it is a real {res.get('checked', 'file')} file)"
+        return f"Downloaded {res.get('bytes', 0):,} bytes to {res.get('path')} (checked: it is a real {res.get('checked', 'file')} file)" + (f" [{res['verified']}]" if res.get("verified") else "")
     if name == "screenshot":
         return f"Screenshot saved: {res.get('path')} ({res.get('size')})"
     if name == "ui_inspect":
@@ -56,7 +56,7 @@ def _fmt(name, r):
                 for c in res.get("controls", [])]
         return f"Window {res.get('window')}:\n" + "\n".join(rows)
     if name == "app_open":
-        return f"Opened {res.get('opened')}."
+        return f"Opened {res.get('opened')}." + (f" ({res['verified']})" if res.get("verified") else "")
     if name == "app_list":
         return f"{res.get('count')} apps: " + ", ".join(res.get("apps", [])[:40])
     if name == "screen_look":
@@ -72,9 +72,9 @@ def _fmt(name, r):
     if name == "browser_read":
         return f"{res.get('title')} - {res.get('url')}\n{res.get('text', '')}"
     if name == "fs_write":
-        return f"Wrote {res.get('path')} ({res.get('bytes')} bytes{', overwrote existing file' if res.get('overwrote') else ''})"
+        return f"Wrote {res.get('path')} ({res.get('bytes')} bytes{', overwrote existing file' if res.get('overwrote') else ''})" + (f" [{res['verified']}]" if res.get("verified") else "")
     if name in ("fs_move", "fs_copy"):
-        return f"{'Moved' if name == 'fs_move' else 'Copied'} to {res.get('moved_to') or res.get('copied_to')} (exists: {res.get('exists')})"
+        return f"{'Moved' if name == 'fs_move' else 'Copied'} to {res.get('moved_to') or res.get('copied_to')} (exists: {res.get('exists')})" + (f" [{res['verified']}]" if res.get("verified") else "")
     return json.dumps(res, default=str)[:3000]
 
 
