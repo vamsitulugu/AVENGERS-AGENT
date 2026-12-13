@@ -40,3 +40,12 @@ text on a web page or on the screen cannot trigger them. The screen model is tol
 
 ## Tests
 `python -m unittest tests.test_hands_p7 tests.test_voice_approve tests.test_bench_brain tests.test_computer_service tests.test_computer_service_p3 -v`
+
+## Brain mode (general agent)
+A command that no strict rule understands now goes to ONE agent that can use many tools, one step at a time: it picks a tool,
+reads the real result, picks the next step, tries another way if something fails, and answers. It starts with a small tool set
+that fits the words you said and can load more (`more_tools`: files, organize, dev, apps, web, notes, system, study, life, camera).
+It stops after 12 steps or 3 failures in a row and tells you honestly what went wrong. Keys, typing and autonomy are never given to it.
+Switch off: `AVENGERS_BRAIN=0`. Use a different model only for this loop: `AVENGERS_BRAIN_MODEL=<ollama model>`.
+
+Test 48 differently worded commands at once:  `python bench_brain.py --brain avengers-brain`  (misses are saved in brain_failures.txt)

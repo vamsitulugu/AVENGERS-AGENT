@@ -182,15 +182,53 @@ def install(core):
     _install_hands(core)
 
 
+# Phase 7: well-known websites for when no app of that name is installed, and words that mean "the website, not the app".
+WEB_SITES = {"whatsapp": "https://web.whatsapp.com", "gmail": "https://mail.google.com", "youtube": "https://www.youtube.com",
+             "google": "https://www.google.com", "chatgpt": "https://chatgpt.com", "github": "https://github.com",
+             "claude": "https://claude.ai", "instagram": "https://www.instagram.com", "facebook": "https://www.facebook.com",
+             "netflix": "https://www.netflix.com", "maps": "https://maps.google.com", "google maps": "https://maps.google.com",
+             "linkedin": "https://www.linkedin.com", "twitter": "https://x.com", "amazon": "https://www.amazon.in"}
+WEB_WORDS = {"web", "browser", "website", "online", "site", "page"}
+BROWSER_NAMES = {"browser", "web browser", "the browser", "internet", "the internet", "default browser", "my browser"}
+
+
+def _web_match(base):
+    """('WhatsApp', url) for a spoken name, tolerating small mishearings ('whatsappin' -> whatsapp). None if unknown."""
+    import difflib
+    base = base.strip()
+    if not base:
+        return None
+    hit = base if base in WEB_SITES else (difflib.get_close_matches(base, list(WEB_SITES), n=1, cutoff=0.82) or [None])[0]
+    return (hit.title(), WEB_SITES[hit]) if hit else None
+
+
+def _open_site(core, label, url):
+    r = core.open_url(url)
+    return r if r.startswith("ERROR") else f"Opened {label} in your browser."
+
+
 def _install_hands(core):
     """Phase 7. (1) open_app opens ANY installed app (the old short list still works exactly as before).
     (2) keys, typing, scrolling, media and autonomy sessions become rule-only tools."""
     old_open = core.open_app
 
     def open_app(name: str) -> str:
-        if str(name).strip().lower() in core.APPS:
+        raw = str(name).strip()
+        key = raw.lower()
+        if key in core.APPS:
             return old_open(name)
-        return invoke(core, "app_open", {"name": str(name).strip()})
+        if key in BROWSER_NAMES:   # "open browser": the default browser, not a guess between Opera and Safe Exam Browser
+            return _open_site(core, "your browser", "https://www.google.com")
+        words = key.split()
+        base = " ".join(w for w in words if w not in WEB_WORDS)
+        wants_web = base != key
+        site = _web_match(base)
+        if site and wants_web:   # "open whatsapp web", "open whatsapp browser"
+            return _open_site(core, site[0], site[1])
+        r = invoke(core, "app_open", {"name": raw})
+        if site and r.startswith("ERROR") and "no installed app matches" in r:   # not installed as an app: use the website
+            return _open_site(core, site[0], site[1])
+        return r
 
     core.open_app = open_app
     core.TOOLS["open_app"] = (open_app, core._tool(

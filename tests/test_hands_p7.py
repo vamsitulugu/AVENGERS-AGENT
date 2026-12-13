@@ -273,6 +273,50 @@ class Autonomy(unittest.TestCase):
         self.assertEqual(c.get("/v1/state", headers=h).json().keys(), {"stopped", "pending", "running"})
 
 
+class WebFallback(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import avengers_core as core
+        cls.core = core
+
+    def run_open(self, name, service_reply="ERROR: no installed app matches 'x'"):
+        opened, svc = [], []
+        with mock.patch("computer_service.core_tools.invoke", lambda c, n, a: svc.append((n, a)) or service_reply), \
+                mock.patch.object(self.core, "open_url", lambda u: opened.append(u) or f"Opened {u} in the browser."):
+            out = self.core.open_app(name)
+        return out, opened, svc
+
+    def test_not_installed_falls_back_to_the_website(self):
+        out, opened, svc = self.run_open("whatsapp")
+        self.assertEqual(opened, ["https://web.whatsapp.com"])
+        self.assertIn("Opened Whatsapp in your browser", out)
+        self.assertEqual(len(svc), 1)   # the real app is always tried first
+
+    def test_installed_app_wins_over_the_website(self):
+        out, opened, svc = self.run_open("whatsapp", service_reply="Opened WhatsApp.")
+        self.assertEqual((out, opened), ("Opened WhatsApp.", []))
+
+    def test_web_words_and_mishearing_open_the_site_directly(self):
+        for said in ("whatsapp browser", "whatsapp web", "whatsappin browser"):
+            out, opened, svc = self.run_open(said)
+            self.assertEqual(opened, ["https://web.whatsapp.com"], said)
+            self.assertEqual(svc, [], said)
+
+    def test_plain_browser_opens_the_default_browser_not_a_guess(self):
+        out, opened, svc = self.run_open("browser")
+        self.assertEqual((len(opened), svc), (1, []))
+
+    def test_ambiguous_apps_are_not_turned_into_websites(self):
+        out, opened, svc = self.run_open("visual studio", service_reply="ERROR: more than one app matches: A, B. Say which one.")
+        self.assertEqual(opened, [])
+        self.assertIn("more than one", out)
+
+    def test_cut_off_screen_text_loses_the_half_sentence(self):
+        t = "The window shows a chat box with several messages on it. The system is online with an understanding status shown at th"
+        self.assertEqual(screen._whole_sentences(t), "The window shows a chat box with several messages on it.")
+        self.assertEqual(screen._whole_sentences("Short."), "Short.")
+
+
 class Registry(unittest.TestCase):
     def test_new_actions_exist_with_the_right_class(self):
         for name, klass in (("app_open", policy.LAUNCH), ("app_list", policy.READ), ("ui_hotkey", policy.UI_INPUT),

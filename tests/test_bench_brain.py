@@ -32,6 +32,27 @@ class Bench(unittest.TestCase):
         self.assertEqual(r["bad"]["passed"], 0)
         self.assertTrue(all(v.startswith("error") for _, v, _ in r["bad"]["rows"]))
 
+    def test_brain_suite_scoring_and_tools_exist(self):
+        import avengers_core as core
+        self.assertEqual(b.score_any(["find_files"], "tax", tc("find_files", q="taxes")), "pass")
+        self.assertEqual(b.score_any([None], "", {"content": "ha"}), "pass")
+        self.assertEqual(b.score_any(["add_task", "more_tools"], "bank", tc("more_tools", group="notes")), "pass")
+        self.assertIn("first step was", b.score_any(["calc"], "", tc("get_time")))
+        for text, accepted, rx in b.BRAIN_CASES:
+            for t in accepted:
+                self.assertTrue(t in (None, "more_tools") or t in core.TOOLS, f"{t} unknown for {text!r}")
+        self.assertGreaterEqual(len(b.BRAIN_CASES), 45)
+
+    def test_brain_suite_runs_with_a_fake_model(self):
+        import avengers_core as core
+        def fake(messages, tools, model=None):
+            text = messages[-1]["content"]
+            acc = {c[0]: c[1] for c in b.BRAIN_CASES}[text]
+            t = acc[0]
+            return tc(t, q=text) if t else {"content": "ok"}
+        r = b.run_brain_suite(["m"], call=fake, core=core)
+        self.assertEqual(r["m"]["passed"], len(b.BRAIN_CASES))
+
     def test_every_expected_tool_exists_for_its_hero(self):
         import avengers_core as core
         for hero, text, tool, rx in b.CASES:

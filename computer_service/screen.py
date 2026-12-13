@@ -48,7 +48,7 @@ def ask_vision(png, question="", model=None, url=None, post=None):
     post = post or requests.post
     q = (question or "").strip()[:300] or "What is on the screen right now?"
     payload = {"model": model or SCREEN_MODEL, "stream": False, "keep_alive": KEEP_ALIVE,
-               "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 300},
+               "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 400},
                "messages": [{"role": "system", "content": SYSTEM},
                             {"role": "user", "content": q, "images": [base64.b64encode(png).decode()]}]}
     try:
@@ -62,7 +62,15 @@ def ask_vision(png, question="", model=None, url=None, post=None):
     text = str((r.json().get("message") or {}).get("content", "")).strip()
     if not text:
         raise ActionError("the screen model returned nothing")
-    return text
+    return _whole_sentences(text)
+
+
+def _whole_sentences(text):
+    """If the model was cut off mid-sentence, drop the unfinished tail so a hero never speaks half a sentence."""
+    if text.endswith((".", "!", "?")):
+        return text
+    cut = max(text.rfind(". "), text.rfind("! "), text.rfind("? "))
+    return text[:cut + 1] if cut > 40 else text
 
 
 def screen_look(question=""):
