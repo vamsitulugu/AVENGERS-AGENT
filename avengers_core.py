@@ -1463,6 +1463,12 @@ def _hands_clause(t, low):
     return None
 
 
+# An app name is a short name ("vs code", "whatsapp"). A phrase with these words ("what's up in my browser", "chrome and youtube") is a
+# sentence for the Brain to think about, not an app name for a rule to guess.
+_SENTENCE_WORDS = re.compile(r"\b(in|on|at|from|with|and|then|for|to|into|using|via|that|this|what|what's|whats|which|where|how|why|"
+                             r"my|your|browser|something|anything|up)\b|'s\b", re.I)
+
+
 def _clause(text, default_target=None):
     """Understand one simple command with strict rules (no model). Returns (label, tool, args), or None."""
     t = POLITE.sub("", text.strip()).strip(" .,!?")
@@ -1476,7 +1482,8 @@ def _clause(text, default_target=None):
         return ("HULK", "open_app", {"name": m.group(1)})
     m = re.match(r"^(?:open|launch)\s+(?:the\s+|my\s+)?(?:app\s+)?([a-z0-9][a-z0-9 .+#'-]{1,40}?)(?:\s+(?:app|application|program))?$", low)
     if m and not re.search(r"\b(file|folder|folders|files|link|url|website|site|page|downloads?|desktop|documents|pictures|music folder|"
-                           r"tab|window|settings? menu|http|www|drive|recycle)\b|[\\/:]", m.group(1)):
+                           r"tab|window|settings? menu|http|www|drive|recycle)\b|[\\/:]", m.group(1)) \
+            and not _SENTENCE_WORDS.search(m.group(1)):
         return ("HULK", "open_app", {"name": m.group(1).strip()})   # any installed app (the Start menu), via computer_service
     m = re.match(r"^(?:close|quit)\s+(?:the\s+)?(\w+)(?:\s+(?:app|window))?$", low)
     if m and m.group(1) in APPS:
@@ -1742,6 +1749,12 @@ def run_fast(calls, user_text, chat_log):
             break
         if name == "open_app":
             time.sleep(1.0)
+    if BRAIN_ON and actions and not actions[-1][2] and not actions[-1][3].startswith(("DENIED", "BLOCKED")):
+        # a strict rule failed: do not report it as final. The Brain thinks about the whole request and tries another way.
+        print(paint("  (that rule did not work, so the Brain takes the request and thinks about it)", "90"))
+        emit("route", label="CAPTAIN")
+        respond_brain("brain mode: a rule failed, so the Brain thinks", user_text, chat_log)
+        return
     main_label = calls[min(len(actions), len(calls)) - 1][0]
     LAST_OK = bool(actions) and all(a[2] for a in actions)
     present(main_label, "voice rule: no model needed", user_text, summarize_actions(actions), actions, chat_log)
@@ -1891,6 +1904,14 @@ def parse_address(text):
 def respond(label, how, user_text, chat_log):
     global LAST_OK
     reply, actions = run_specialist(label, user_text, chat_log)
+    if BRAIN_ON and label != "CHAT" and how not in ("forced", "you called this character"):
+        # a specialist that refused ("I cannot ...") or whose tool failed is not the end: the Brain thinks about the request and tries another way
+        stuck = (not actions and REFUSAL_RE.search(reply)) or \
+                (actions and not actions[-1][2] and not actions[-1][3].startswith(("DENIED", "BLOCKED")))
+        if stuck:
+            print(paint("  (the specialist could not do it, so the Brain takes the request and thinks about it)", "90"))
+            emit("route", label="CAPTAIN")
+            return respond_brain("brain mode: the specialist was stuck", user_text, chat_log)
     LAST_OK = not any(not a[2] for a in actions) and not reply.startswith("Stopped:")
     return present(label, how, user_text, reply, actions, chat_log)
 
@@ -2290,6 +2311,31 @@ def brain_tools(request_text="", extra_groups=()):
     return _available(names)
 
 
+_CLOUD_USED = ""
+
+
+def brain_call(messages, schema=None):
+    """The Brain's model call: the hosted models in order (team/cloud_brain.py: best first, next one when a limit is hit), and the
+    local model last, which never runs out."""
+    global _CLOUD_USED
+    try:
+        from team import cloud_brain
+        if cloud_brain.enabled():
+            msg = cloud_brain.chat(messages, schema)
+            if msg is not None:
+                used = cloud_brain._state["used"]
+                if used != _CLOUD_USED:
+                    _CLOUD_USED = used
+                    print(paint(f"  [Brain] thinking with {used}", "90"))
+                return msg
+        if cloud_brain.configs() and _CLOUD_USED != "local":
+            _CLOUD_USED = "local"
+            print(paint(f"  [Brain] hosted models are out for now ({cloud_brain._state['last_error']}): using the local model", "90"))
+    except Exception:
+        pass
+    return call_model(messages, schema, model=BRAIN_MODEL)
+
+
 def run_brain(user_text, chat_log):
     """Returns (reply, actions) like run_specialist."""
     active = brain_tools(user_text)
@@ -2308,7 +2354,7 @@ def run_brain(user_text, chat_log):
         emit("thinking", label="CAPTAIN")
         _compact(messages)
         schema = [TOOLS[n][1] for n in active] + [MORE_TOOLS_SCHEMA]
-        msg = call_model(messages, schema, model=BRAIN_MODEL)
+        msg = brain_call(messages, schema)
         messages.append(msg)
         calls = msg.get("tool_calls") or []
         if not calls:
@@ -2368,7 +2414,7 @@ def run_brain(user_text, chat_log):
                                                         "Now try a completely different approach: another tool, or a short Python script with run_python."})
         elif bad_streak >= 5:   # really stuck: stop trying, and let the model explain honestly what went wrong
             messages.append({"role": "user", "content": "Several tool calls failed in a row. Stop using tools. Tell the user in one or two plain sentences what you tried, what went wrong and what he could do."})
-            final = call_model(messages, None, model=BRAIN_MODEL)
+            final = brain_call(messages, None)
             return "Stopped: " + (clean(final.get("content", "")) or "several steps failed."), actions
     return "Stopped: too many steps without finishing.", actions
 
@@ -2489,6 +2535,10 @@ def run_request(text, chat_log, forced=None):
                 if comp:
                     run_compose(text, comp[0], comp[1], chat_log)
                     return
+            if BRAIN_ON:   # his answer ("yes", "read the messages") is a request like any other: the Brain sees the earlier chat and thinks
+                emit("route", label="CAPTAIN")
+                respond_brain("brain mode: answering his question", text, chat_log)
+                return
         else:
             label, how = route(text)
             if BRAIN_ON and how == "model" and (label != "CHAT" or wants_action(text)):

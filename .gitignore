@@ -94,3 +94,6 @@ ironman_test*.wav
 t.mp3
 *.patch
 avengers_crash.log
+
+# Hosted brain key (never commit)
+brain_api.json

@@ -34,8 +34,12 @@ class Brain(unittest.TestCase):
                     "open_app": "Opened WhatsApp."}.get(name, "ERROR: nothing here" if name == "bad" else "ok"), name != "bad"
         self.p = mock.patch.object(core, "execute_tool", fake_exec)
         self.p.start()
+        from team import cloud_brain   # a brain_api.json on the laptop must never make these tests call the internet
+        self.p2 = mock.patch.object(cloud_brain, "config", lambda: None)
+        self.p2.start()
 
     def tearDown(self):
+        self.p2.stop()
         self.p.stop()
 
     def run_with(self, script, text="find my invoice file and read me the total"):
