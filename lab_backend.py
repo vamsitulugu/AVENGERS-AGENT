@@ -525,10 +525,14 @@ class Backend:
         if not heard or heard.lower().strip(" .!?,") in self._m.voice_engine.NOISE_TEXT:
             return False
         said = (core.parse_wake(heard) if hasattr(core, "parse_wake") else None) or heard
-        if not interrupt.is_stop(said) and interrupt.is_echo(heard, self._echo_lines()):
+        named = core.parse_address(said) if hasattr(core, "parse_address") else None
+        if not interrupt.is_stop(named[1] if named else said) and interrupt.is_echo(heard, self._echo_lines()):
             self.note(f"  (ignored: that was a hero's own voice: {heard[:50]})")
             return True
         text = (core.parse_wake(heard) or heard) if hasattr(core, "parse_wake") else heard
+        named = core.parse_address(text) if hasattr(core, "parse_address") else None
+        if named and named[1]:
+            text = named[1]                      # "Tony, stop" is a stop
         pend = self._voice_pending()
         low = [p for p in pend if p[3]]
         one = len(pend) == 1

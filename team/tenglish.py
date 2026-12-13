@@ -79,10 +79,12 @@ _STEMS = sorted({"okat": 1, "rend": 2, "mood": 3, "naalug": 4, "nalug": 4, "aid"
 _AT_HOUR = re.compile(r"^(?P<stem>[a-z]+?)(?:intiki|intaki|intik|intiki|ingtiki)$")
 
 _HERO = re.compile(
-    r"\b(?P<h>iron\s*man|ironman|tony(?:\s+stark)?|captain\s+america|captain|cap|steve|spider[\s-]*man|spidey|peter|peater|peeter|pitar|"
-    r"hulk|bruce|black\s+widow|widow|natasha|avengers?|avengars|avenjers|avenjars)\b", re.I)
+    r"\b(?P<h>iron\s*man|ironman|tony(?:\s+stark)?|stark|capt(?:ain|ian)\s+america|captain|captian|cap|steve(?:\s+rogers)?|rogers|"
+    r"spider[\s-]*man|spidey|spidy|(?:peter|peeter)(?:\s+parker)?|parker|peater|pitar|robert(?:\s+bruce)?(?:\s+banner)?|natas(?:h)?a(?:\s+roman\w+)?|"
+    r"hulk|bruce(?:\s+banner)?|black\s+widow|widow|avengers?|avengars|avenjers|avenjars)\b", re.I)
 _HERO_NAME = (("iron", "Iron Man"), ("tony", "Iron Man"), ("captain", "Captain America"), ("cap", "Captain America"), ("steve", "Captain America"),
-              ("spider", "Spider-Man"), ("peter", "Spider-Man"), ("peater", "Spider-Man"), ("peeter", "Spider-Man"), ("pitar", "Spider-Man"),
+              ("spid", "Spider-Man"), ("parker", "Spider-Man"), ("stark", "Iron Man"), ("rogers", "Captain America"),
+              ("robert", "Hulk"), ("natasa", "Black Widow"), ("peter", "Spider-Man"), ("peater", "Spider-Man"), ("peeter", "Spider-Man"), ("pitar", "Spider-Man"),
               ("hulk", "Hulk"), ("bruce", "Hulk"), ("black", "Black Widow"), ("widow", "Black Widow"), ("natasha", "Black Widow"),
               ("aven", "Avengers"))
 _GREET = {"hey", "hi", "hello", "ey", "ore", "arey", "oy", "yo", "ok", "okay", "hay", "he", "hei"}

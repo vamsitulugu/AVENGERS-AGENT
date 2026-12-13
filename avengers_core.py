@@ -1866,57 +1866,54 @@ def run_compose(user_text, n, topic, chat_log):
 
 
 # ---------------------------------------------------------------- calling a character by name: "Hulk, open notepad"
-_ADDR_STRONG = r"iron\s*man|captain\s+america|captain|spider[\s-]?man|hulk|black\s+widow"
-_ADDR_NICK = r"tony|stark|cap|steve|spidey|peter|bruce|natasha|widow"
-ADDRESS_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay|yo)\W+)?(?:(?P<strong>" + _ADDR_STRONG + r")\b[\s,:.!]*|(?P<nick>" + _ADDR_NICK + r")\b\s*[,:]\s*)(?P<rest>.*)$", re.I | re.S)
-
-
-_FUZZY_NAMES = {"ironman": "IRON_MAN", "captainamerica": "CAPTAIN", "captain": "CAPTAIN", "spiderman": "SPIDER_MAN",
-                "hulk": "HULK", "blackwidow": "BLACK_WIDOW",
-                "widow": "BLACK_WIDOW", "natasha": "BLACK_WIDOW", "spidey": "SPIDER_MAN", "tony": "IRON_MAN"}
-_GREET_TOK = re.compile(r"^(?:h+i+|h+e+y+|h+e+l+o+|ok|okay|yo)$", re.I)
-
-
-def _fuzzy_address(text):
-    """'Hi captian america' / 'Hiii spiderman' -> the hero, even with a typo or stretched greeting."""
-    import difflib
-    toks = text.strip().split()
-    i, greeted = 0, False
-    while i < len(toks) and i < 2 and _GREET_TOK.match(re.sub(r"\W", "", toks[i])):
-        greeted = True
-        i += 1
-    best = None
-    for n in (2, 1):
-        if i + n > len(toks):
-            continue
-        part = toks[i:i + n]
-        cand = re.sub(r"[^a-z]", "", "".join(part).lower())
-        if not cand:
-            continue
-        for key, label in _FUZZY_NAMES.items():
-            r = difflib.SequenceMatcher(None, cand, key).ratio()
-            if r >= 0.8 and (best is None or r > best[0]):
-                best = (r, label, n, part)
-    if not best:
-        return None
-    r, label, n, part = best
-    rest = toks[i + n:]
-    if not (greeted or re.search(r"[,:]", part[-1]) or not rest or r >= 0.9):
-        return None
-    return label, " ".join(rest).strip(" ,.")
+# ADD YOUR OWN NAMES HERE (lower case). One line per hero, separated by commas.
+HERO_NAMES = {
+    "IRON_MAN": "iron man, ironman, iron, tony stark, tony, stark",
+    "CAPTAIN": "captain america, captian america, captain, captian, america, steve rogers, steve, rogers, cap",
+    "SPIDER_MAN": "spider man, spiderman, spider, spidey, spidy, peter parker, peeter parker, peter, peeter, parker",
+    "HULK": "hulk, robert bruce banner, bruce banner, robert bruce, robert, bruce, banner",
+    "BLACK_WIDOW": "black widow, widow, natasha romanoff, natasa romanova, natasa romanva, natasha, natasa, romanoff",
+}
+# these can only mean a hero, so they work even in front of any words
+_SURE_NAMES = {"ironman", "tonystark", "captain", "captainamerica", "captianamerica", "captian", "steverogers", "spiderman",
+               "spidey", "spidy", "peterparker", "peeterparker", "hulk", "robertbrucebanner", "brucebanner", "blackwidow",
+               "natasharomanoff", "natasaromanova", "natasaromanva", "natasha", "natasa"}
+_NAME_KEYS = {n.strip().replace(" ", ""): label for label, names in HERO_NAMES.items() for n in names.split(",")}
+_GREET_TOK = re.compile(r"^(?:h+i+|h+e+y+|h+e+l+o+|ok|okay|yo|dear)$", re.I)
+# other names ("iron", "america", "banner") are ordinary words too: they count only before something that sounds like an order
+_ORDER_START = re.compile(r"^(?:open|close|type|write|find|search|show|tell|check|create|make|add|list|read|play|start|run|launch|send|"
+                          r"set|remind|copy|move|rename|delete|remove|organi[sz]e|stop|cancel|scroll|click|press|save|download|take|"
+                          r"turn|give|get|look|explain|summari[sz]e|translate|can|could|will|would|please|what|what's|where|when|"
+                          r"who|why|how|which|i need|i want)\b", re.I)
 
 
 def parse_address(text):
-    """'Hulk, open notepad' -> ('HULK', 'open notepad'). The named character is the one who comes to the centre and works."""
-    m = ADDRESS_RE.match(text)
-    if not m:
-        return _fuzzy_address(text)
-    name = re.sub(r"[\s-]+", " ", (m.group("strong") or m.group("nick")).lower()).strip()
-    for words, label in ((("iron man", "ironman", "tony", "stark"), "IRON_MAN"), (("captain america", "captain", "cap", "steve"), "CAPTAIN"),
-                         (("spider man", "spiderman", "spidey", "peter"), "SPIDER_MAN"), (("hulk", "bruce"), "HULK"),
-                         (("black widow", "widow", "natasha"), "BLACK_WIDOW")):
-        if name in words:
-            return label, m.group("rest").strip(" ,.")
+    """'Hulk, open notepad' / 'Hey Peter Parker what time is it' -> (label, rest). The named character is the one who works."""
+    import difflib
+    toks = (text or "").strip().split()
+    i, greeted = 0, False
+    while i < len(toks) and i < 3:
+        word = re.sub(r"\W", "", toks[i]).lower()
+        if _GREET_TOK.match(word):
+            greeted = True
+        elif word not in ("and", "so", "now", "um", "uh"):
+            break
+        i += 1
+    # exact names first (longest first: "robert bruce banner" before "robert"), then small mishearings
+    for fuzzy, n in ((False, 3), (False, 2), (True, 2), (False, 1), (True, 1)):
+        part = toks[i:i + n]
+        if len(part) < n or any(re.search(r"[,.:!?]$", t) for t in part[:-1]):
+            continue
+        cand = re.sub(r"[^a-z]", "", "".join(re.sub(r"'s\b", "", t.lower()) for t in part))
+        key = cand if cand in _NAME_KEYS else None
+        if fuzzy and not key and len(cand) >= 6:        # small mishearing of a long name ("captain amerika")
+            close = difflib.get_close_matches(cand, [k for k in _NAME_KEYS if len(k) >= 6], 1, 0.86)
+            key = close[0] if close else None
+        if not key:
+            continue
+        rest = " ".join(toks[i + n:]).strip(" ,.:;!?-")
+        if key in _SURE_NAMES or greeted or not rest or re.search(r"[,.:!?]$", part[-1]) or _ORDER_START.match(rest):
+            return _NAME_KEYS[key], rest
     return None
 
 
@@ -1947,7 +1944,8 @@ WAKE_STRONG = {"avengers", "avenger", "avenges", "avangers", "avanger", "evenger
                "avengerz", "vengers", "avendgers", "evan", "evans", "avengerss", "avengers'"}
 WAKE_WEAK = {"even", "ivan", "evans'", "heavengers", "he"}  # only accepted after hey / hi / ok
 GREETINGS = {"hey", "hi", "hello", "ok", "okay", "yo"}
-WHISPER_HINT = ("Hey Avengers. Iron Man, Captain America, Spider-Man, Hulk, Black Widow. Delete the folder test1 "
+WHISPER_HINT = ("Hey Avengers. Iron Man, Tony Stark, Captain America, Steve Rogers, Spider-Man, Spidey, Peter Parker, "
+                "Hulk, Bruce Banner, Black Widow, Natasha Romanoff. Delete the folder test1 "
                 "on my desktop. Set an alarm at 5 o'clock in the evening. Add gym alarm at 6 in the evening. "
                 "List my reminders. Remove reminder 1. Complete task 12. Open notepad. List my tasks.")
 
@@ -2474,7 +2472,6 @@ def run_request(text, chat_log, forced=None):
     text = spoken_numbers(fix_misheard(_NOTEPAD_FIX.sub("notepad", text)))   # "note pad" = notepad; Jim alarum = gym alarm
     addr = None
     from team import voice_rules
-    text = re.sub(r"^\W*(hey|hi|ok|okay)\W+(peter|tony|bruce|steve|natasha)\b[\s,]*", r"\1 \2, ", text, flags=re.I)
     if not forced:
         pa = parse_address(text)
         if pa:
