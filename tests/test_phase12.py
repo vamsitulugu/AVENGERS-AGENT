@@ -227,3 +227,19 @@ class TestPhoneRemote(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPhase13Safety(Base):
+    def test_whatsapp_and_email_are_rule_only(self):
+        self.assertIn("whatsapp_send", core.RULE_ONLY_TOOLS); self.assertIn("email_send", core.RULE_ONLY_TOOLS)
+        self.assertNotIn("whatsapp_send", core.SPECIALISTS["CAPTAIN"]["tools"]); self.assertNotIn("email_send", core.SPECIALISTS["CAPTAIN"]["tools"])
+        self.assertNotIn("whatsapp_send", core.brain_tools("send a whatsapp message"))
+        # a model-chosen call is refused, a strict-rule call still works
+        res, ok = core.execute_tool("CAPTAIN", "whatsapp_send", {"to": "+1234567890", "message": "x"})
+        self.assertFalse(ok); self.assertIn("not available", res)
+
+    def test_youtube_search_rule(self):
+        for t in ("search MrBeast in YouTube", "In the browser, search for animatum in YouTube", "search in youtube for VR Raja", "youtube search lofi"):
+            r = mt.media_fast(t); self.assertEqual(r[1], "open_url", t); self.assertTrue(r[2]["url"].startswith(mt.YT_SEARCH), t)
+        self.assertIsNone(mt.media_fast("search anything in YouTube"))
+        self.assertEqual(core.fast_command("search MrBeast in YouTube")[0][1], "open_url")

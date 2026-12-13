@@ -14,7 +14,7 @@ import { createDirector } from './director.js';
 import { createQuality } from './quality.js?v=14';
 import { createFaceScan } from './facescan.js?v=2';
 import { createGlobeLink } from './globelink.js';
-import { createPanel } from './panel.js?v=13';
+import { createPanel } from './panel.js?v=14';
 import { AGENT_META, IDS, stationView } from './livestate.js';
 try {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });

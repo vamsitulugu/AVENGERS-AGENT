@@ -172,8 +172,17 @@ _BRIGHT = re.compile(r"^(?:set\s+)?(?:the\s+)?(?:screen\s+)?brightness\s*(?:to|a
 _NOT_PLAY = re.compile(r"^(?:the\s+)?(?:game|games|chess|cricket|football|video game|role|with)\b", re.I)
 
 
+_YT_FIND = re.compile(r"^(?:in\s+(?:the\s+|my\s+)?(?:browser|chrome|edge)[, ]+)?(?:open\s+youtube\s+and\s+)?(?:search|find|look\s*up)\s+(?:for\s+)?(.+?)\s+(?:in|on)\s+(?:you\s*tube|yt)$|"
+                      r"^(?:in\s+(?:the\s+|my\s+)?(?:browser|chrome|edge)[, ]+)?(?:search|find)\s+(?:in|on)\s+you\s*tube\s+(?:for\s+)?(.+)$|^you\s*tube\s+search\s+(?:for\s+)?(.+)$", re.I)
+
+
 def media_fast(text):
     t = text.strip().rstrip(".!")
+    m = _YT_FIND.match(t)
+    if m:
+        q = clean_query(m.group(1) or m.group(2) or m.group(3))
+        if q and q.lower() not in ("anything", "something", "it", "that"):
+            return ("HULK", "open_url", {"url": YT_SEARCH + urllib.parse.quote_plus(q)})
     m = _VOL.match(t)
     if m:
         return ("SPIDER_MAN", "volume_set", {"percent": m.group(1) or m.group(2)})

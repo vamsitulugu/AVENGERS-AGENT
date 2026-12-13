@@ -238,7 +238,10 @@ SPEC = {
     "whatsapp_send": ("Send a WhatsApp message to a saved contact or a phone number. Always asks the user first. Never invent the message.", {"to": S, "message": S}, ["to", "message"]),
     "email_send": ("Send an email to a saved contact or an address. Always asks the user first. Never invent the text.", {"to": S, "body": S, "subject": S}, ["to", "body"]),
 }
-HEROES = {"CAPTAIN": list(SPEC)}
+# whatsapp_send / email_send are RULE-ONLY: only a clear sentence ("whatsapp amma hi") can start them, never the model, because a model once
+# invented a phone number and a message on its own. The two contact tools the model may still use are harmless.
+RULE_ONLY = ("whatsapp_send", "email_send")
+HEROES = {"CAPTAIN": [n for n in SPEC if n not in RULE_ONLY]}
 ROUTE_RULES = [
     ("CAPTAIN", r"\b(whats ?app|e-?mail|contacts?)\b"),
 ]
@@ -299,5 +302,6 @@ def install(core):
     core.DISPLAY_TOOLS |= set(SPEC)
     for i, rule in enumerate(ROUTE_RULES):
         core.ROUTE_RULES.insert(1 + i, rule)
-    core.BRAIN_GROUPS["messages"] = list(SPEC)
+    core.RULE_ONLY_TOOLS |= set(RULE_ONLY)
+    core.BRAIN_GROUPS["messages"] = [n for n in SPEC if n not in RULE_ONLY]
     core.BRAIN_KEYWORDS["messages"] = r"\b(whats ?app|e-?mail|mail|contacts?|message|text him|text her)\b"

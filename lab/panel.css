@@ -136,3 +136,10 @@ header .brand{height:86px;width:auto;margin-left:-10px;-webkit-mask-image:linear
 #panel .acard .try em{font-style:normal;color:#7f95b8;font-size:12px;margin-right:4px}
 #panel .acard .chip{padding:5px 12px;border-radius:999px;font-size:12px;background:#0d2145;border-color:#244a85;color:#d6e6ff}
 #panel .acard .chip:hover{border-color:var(--c);box-shadow:0 0 10px color-mix(in srgb,var(--c) 50%,transparent)}
+/* phase 13: folded "Show work" block */
+.steps{margin:4px 0 8px;border-left:2px solid #27344d;padding-left:10px}
+.steps>summary{cursor:pointer;color:#7f93b3;font-size:12px;list-style:none;user-select:none;padding:2px 0}
+.steps>summary::-webkit-details-marker{display:none}
+.steps>summary::before{content:"\25B8  "}.steps[open]>summary::before{content:"\25BE  "}
+.steps>summary:hover{color:#b8c8e0}
+.steps .m{font-size:12px;opacity:.9}

@@ -1,4 +1,5 @@
 import { POWERS } from './powers.js';
+import { foldTurns, foldLabel } from './chatfold.js?v=1';
 // The command centre: everything the old desktop window did, talking to lab_backend.py through avengers_lab.py.
 export function createPanel(focus, IDS, META) {
   const root = document.getElementById('panel');
@@ -44,10 +45,30 @@ export function createPanel(focus, IDS, META) {
     .map(([k, label]) => (switches[k] = btn(label, () => post('toggle', { name: k, on: !switches[k].classList.contains('on') })))));
   let tab = 'Home', snap = {}, since = 0, epoch = 0, prefill = 0, askKey = '', primed = false, wasSpeaking = false, wasVoice = null;
   const rows = new Map(), side = el('div');
+  // Phase 13: answers stay visible, the work behind them folds into a closed "Show work" block per request (nodes are reused, so an open block stays open)
+  const folds = new Map();
+  const paint = () => {
+    const list = [...rows.values()].sort((a, b) => a._r.id - b._r.id);
+    const kids = [];
+    for (const t of foldTurns(list.map((n) => n._r))) {
+      const byId = (r) => rows.get(r.id);
+      kids.push(...t.head.map(byId));
+      if (t.details.length) {
+        let d = folds.get(t.key);
+        if (!d) { d = el('details', { className: 'steps' }, el('summary'), el('div')); folds.set(t.key, d); }
+        d.firstChild.textContent = foldLabel(t.details);
+        d.lastChild.replaceChildren(...t.details.map(byId));
+        kids.push(d);
+      }
+      kids.push(...t.body.map(byId));
+    }
+    const now = [...log.childNodes];
+    if (kids.length !== now.length || kids.some((k, i) => k !== now[i])) log.replaceChildren(...kids);
+  };
   const show = async (name) => {
     tab = name; for (const n in tabs) tabs[n].classList.toggle('on', n === name);
     title.textContent = name === 'Home' ? '' : name;
-    if (name === 'Home') { log.replaceChildren(...rows.values()); log.scrollTop = log.scrollHeight; return; }
+    if (name === 'Home') { paint(); log.scrollTop = log.scrollHeight; return; }
     if (name === 'Commands') return log.replaceChildren(...['/help', '/team', '/tools', '/plan', '/memory', '/undo', '/selftest', '/mictest']
       .map((c) => btn(c, () => { input.value = c; input.focus(); }, 'cmd')));
     if (name === 'Agents') return log.replaceChildren(...IDS.map(agentCard));
@@ -94,14 +115,16 @@ export function createPanel(focus, IDS, META) {
 
   const apply = (s) => {
     snap = s;
-    if (s.epoch !== epoch) { epoch = s.epoch; rows.clear(); if (tab === 'Home') log.replaceChildren(); }
+    if (s.epoch !== epoch) { epoch = s.epoch; rows.clear(); folds.clear(); if (tab === 'Home') log.replaceChildren(); }
     const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     for (const [id, node] of rows) if (id < s.first) { node.remove(); rows.delete(id); }
+    for (const [k, d] of folds) if (k < s.first) { d.remove(); folds.delete(k); }
     for (const r of s.console) {
       // the 3D characters act out new lines (not the history that is loaded when the page opens)
       if (primed && Date.now() / 1000 - r.t < 40) dispatchEvent(new CustomEvent('avengers:row', { detail: { id: r.id, kind: r.kind, who: r.who, text: r.text } }));
       let node = rows.get(r.id);
-      if (!node) { node = el('div', { className: 'm ' + r.kind }); rows.set(r.id, node); if (tab === 'Home') log.append(node); }
+      if (!node) { node = el('div', { className: 'm ' + r.kind }); rows.set(r.id, node); }
+      node._r = r;
       const id = IDS.find((i) => META[i].label === r.who);
       if (id) node.style.setProperty('--c', hex(id));
       const forced = r.text.match(/^\s*Forced specialist: (.+?) (\(.*)$/);
@@ -111,6 +134,7 @@ export function createPanel(focus, IDS, META) {
         if (who) node.style.setProperty('--c', hex(who));
       } else node.textContent = (id ? META[id].name + ': ' : '') + r.text;
     }
+    if (tab === 'Home') paint();
     if (bottom && tab === 'Home') log.scrollTop = log.scrollHeight;
     const up = s.ready && !s.init_error && !/offline/i.test(s.ollama.text);
     online.textContent = up ? 'System Online' : s.ready || s.init_error ? 'System Offline' : 'Starting';
