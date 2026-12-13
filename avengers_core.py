@@ -1230,6 +1230,47 @@ ROLL_LINES = [
 ]
 
 
+_MORNING_RE = re.compile(r"^\W*(?:(?:hey|hi|ok|okay)\W+)?good\s+morning(?:\W+(?:avengers|everyone|boss|team|jarvis|tony|cap|captain))?\W*$", re.I)
+
+
+def is_good_morning(text):
+    return bool(_MORNING_RE.match((text or "").strip()))
+
+
+def _spoken_briefing(reply):
+    """Headings and counts only: the full list is on the screen."""
+    out = []
+    for line in reply.splitlines():
+        if not line.startswith("  "):
+            out.append([line.strip(), 0])
+        elif out and not line.strip().startswith("..."):
+            out[-1][1] += 1
+    return ". ".join(f"{h} {n}" if h.endswith(":") else h.rstrip(".") for h, n in out) + "."
+
+
+def morning_briefing(user_text, chat_log):
+    """True when this was the first "good morning" of the day and the briefing was given."""
+    global LAST_OK
+    mark, today = DATA_DIR / "last_briefing.txt", time.strftime("%Y-%m-%d")
+    try:
+        if "daily_briefing" not in TOOLS or (mark.exists() and mark.read_text(encoding="utf-8") == today):
+            return False
+        reply = TOOLS["daily_briefing"][0]()
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        mark.write_text(today, encoding="utf-8")
+    except Exception as e:
+        print(f"  (no briefing: {type(e).__name__}: {e})")
+        return False
+    emit("route", label="CAPTAIN")
+    print(paint("\n[Captain America] (your morning briefing)", SPECIALISTS["CAPTAIN"]["color"]) + "\n  Good morning, boss.\n" + reply)
+    if VOICE_ON:
+        say("CAPTAIN", "Good morning, boss. " + _spoken_briefing(reply))
+    chat_log.append((user_text, reply))
+    LAST_OK = True
+    emit("idle")
+    return True
+
+
 def is_rollcall(text):
     t = text.strip()
     if parse_wake(t) == "":
@@ -1802,6 +1843,22 @@ def parse_compose(text):
     return max(1, min(count, 120)), topic[:200]
 
 
+def _write_text(messages, num_predict):
+    """Long text is written by the hosted brain when you have one (much better), else by the local model.
+    AVENGERS_CLOUD_WRITE=0 keeps writing on this computer."""
+    if BRAIN_ON and os.environ.get("AVENGERS_CLOUD_WRITE", "1") != "0":
+        try:
+            from team import cloud_brain
+            if cloud_brain.enabled():
+                msg = cloud_brain.chat(messages)
+                if msg and msg.get("content"):
+                    print(f"      (written by {cloud_brain._state['used']})")
+                    return msg
+        except Exception:
+            pass
+    return call_model(messages, None, temp=0.7, opts={"num_predict": num_predict})
+
+
 def _generate_lines(topic, n):
     lines, seen, tries, t0 = [], set(), 0, time.time()
     while len(lines) < n and tries < n // 4 + 6:
@@ -1815,8 +1872,8 @@ def _generate_lines(topic, n):
                   + (f" Continue the text. Do not repeat or reword these earlier lines: {prev}" if prev else ""))
         emit("thinking", label="HULK")
         print(f"      writing... {len(lines)}/{n} lines  ({time.time() - t0:.0f}s)")
-        msg = call_model([{"role": "system", "content": "You are a writing assistant. Output only the requested lines."},
-                          {"role": "user", "content": prompt}], None, temp=0.7, opts={"num_predict": k * 34 + 20})
+        msg = _write_text([{"role": "system", "content": "You are a writing assistant. Output only the requested lines."},
+                           {"role": "user", "content": prompt}], k * 34 + 20)
         for raw in clean(msg.get("content", "")).splitlines():
             line = re.sub(r"^\s*(?:[-*\u2022]+|\d+[.)])\s*", "", raw).strip()
             key = re.sub(r"\W+", " ", line.lower())
@@ -1935,7 +1992,7 @@ def respond(label, how, user_text, chat_log):
 # ============================================================== VOICE
 # Free and offline: faster-whisper (speech to text) + the built-in Windows voice (text to speech).
 # Say "Avengers, <command>". Risky actions still ask y/N on the KEYBOARD, never by voice.
-WHISPER_MODEL = os.environ.get("AVENGERS_WHISPER", "base.en")
+WHISPER_MODEL = os.environ.get("AVENGERS_WHISPER", "small.en")   # "base.en" = faster, less accurate
 SAMPLE_RATE = 16000
 BLOCK_SECONDS = 0.1
 _whisper = None
@@ -2024,12 +2081,16 @@ def _load_whisper_once():
             from faster_whisper import WhisperModel
         except ImportError:
             raise RuntimeError("Voice packages missing. Run:  pip install faster-whisper sounddevice numpy")
-        print(paint(f"  Loading speech model '{WHISPER_MODEL}' (first run downloads about 150 MB)...", "90"))
+        print(paint(f"  Loading speech model '{WHISPER_MODEL}' (first run downloads it once, small.en is about 500 MB)...", "90"))
         opts = {"device": "cpu", "compute_type": "int8", "cpu_threads": min(8, os.cpu_count() or 4)}
         try:   # already downloaded: load straight from disk, no internet check
             _whisper = WhisperModel(WHISPER_MODEL, local_files_only=True, **opts)
         except Exception:
-            _whisper = WhisperModel(WHISPER_MODEL, **opts)
+            try:
+                _whisper = WhisperModel(WHISPER_MODEL, **opts)
+            except Exception as e:      # no internet for the first download: keep hearing with the old small model
+                print(f"  Could not get '{WHISPER_MODEL}' ({type(e).__name__}): using 'base.en' for now.")
+                _whisper = WhisperModel("base.en", **opts)
     return _whisper
 
 
@@ -2472,6 +2533,8 @@ def run_request(text, chat_log, forced=None):
     text = spoken_numbers(fix_misheard(_NOTEPAD_FIX.sub("notepad", text)))   # "note pad" = notepad; Jim alarum = gym alarm
     addr = None
     from team import voice_rules
+    if not forced and is_good_morning(text) and morning_briefing(text, chat_log):
+        return
     if not forced:
         pa = parse_address(text)
         if pa:

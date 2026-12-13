@@ -636,7 +636,8 @@ class Backend:
         if talk and re.fullmatch(r"\W*(?:beep\W*)+|\W*(?:you|thank you|thanks for watching|hmm|uh|um)\W*", heard, re.I):
             return None  # background noise
         if talk:  # hands-free: only act when called, or shortly after you were just talking to us
-            called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard)
+            morning = getattr(core, "is_good_morning", None)
+            called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard) or (morning and morning(heard))
             from team.mishear import is_command, looks_like_request
             # a long job must not put the heroes to sleep: you are still in the conversation while they work or talk
             if not (called or m.voice_rules.waiting() or self.busy or self.speaking or time.time() < self.awake_until):
