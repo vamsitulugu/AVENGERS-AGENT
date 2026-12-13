@@ -23,6 +23,8 @@ import time
 import uuid
 from types import SimpleNamespace
 
+from team import interrupt
+
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 AWAKE_SECONDS = float(os.environ.get("AVENGERS_AWAKE", "60"))  # after an answer you can keep talking without saying "Hey Avengers"
 LABELS = ("IRON_MAN", "CAPTAIN", "SPIDER_MAN", "HULK", "BLACK_WIDOW", "CHAT")
@@ -417,8 +419,11 @@ class Backend:
         try:
             import avengers_voice
             self.ears = self._m.voice_engine.Ears(self._on_utterance, on_state=lambda st: self._set_mic(self._EAR_TEXT.get(st, st)),
-                                                  on_barge=avengers_voice.stop_speaking)
+                                                  on_barge=self._on_barge)
             self._m.core.SPEAK_HOOK = self._speak_hook()
+            # phase 11: what the speakers play is the echo canceller's reference, so you can talk over a hero
+            avengers_voice.REFERENCE_HOOK = self.ears.feed_reference
+            avengers_voice.REFERENCE_END_HOOK = self.ears.end_reference
             self.ears.start()
         except Exception as e:
             self.ears = None
@@ -440,8 +445,22 @@ class Backend:
                 self.ears.unmute()
         return on, off
 
+    def _on_barge(self):
+        """You started talking over a hero: he stops at once."""
+        try:
+            import avengers_voice
+            avengers_voice.stop_speaking()
+        except Exception:
+            pass
+        self.note("  (you talked over him: listening)")
+
     def _stop_ears(self):
         ears, self.ears = self.ears, None
+        try:
+            import avengers_voice
+            avengers_voice.REFERENCE_HOOK = avengers_voice.REFERENCE_END_HOOK = None
+        except Exception:
+            pass
         self._m.core.SPEAK_HOOK = self._speak_hook()
         if ears:
             try:
@@ -456,6 +475,8 @@ class Backend:
         self._set_mic("understanding...")
         try:
             heard, shown, took = self._understand(audio)
+            if self._voice_control(heard):     # stop / correction / yes-no to a permission popup: no wake word needed
+                return
             cmd = self._accept(heard, talk=True)
             if cmd:
                 self.note(f"  (speech to text took {took:.1f}s)")
@@ -465,6 +486,123 @@ class Backend:
         finally:
             if self.ears:
                 self._set_mic(self._EAR_TEXT.get(self.ears.state, "listening - speak now"))
+
+    # ------------------------------------------------------------------ phase 11: talk to the agent while it works
+    def _echo_lines(self):
+        try:
+            import avengers_voice
+            return list(avengers_voice.SPOKEN)
+        except Exception:
+            return []
+
+    def _voice_pending(self):
+        """Every permission question waiting right now: [(kind, id, text, low_risk)]. Only LOW-RISK ones may be answered by voice
+        (same rule as the terminal: shell commands, overwrites, moves, deletes and anything with a warning stay on the screen)."""
+        core = self._m.core
+        ok_re = getattr(core, "VOICE_OK_RE", None)
+        allowed = bool(getattr(core, "VOICE_APPROVE", True))
+
+        def low(text, tags=""):
+            return bool(allowed and ok_re and ok_re.match(str(text or "")) and "Warning:" not in str(text or "") and not tags)
+        out = []
+        with self._lock:
+            for pid, p in self.prompts.items():
+                if p.get("kind") in ("confirm", "delete"):
+                    out.append(("prompt", pid, p.get("text", ""), p.get("kind") == "confirm" and low(p.get("text"))))
+            for p in (self.approvals or {}).get("pending", []):
+                out.append(("approval", p["id"], p.get("title", ""), low(p.get("title"), p.get("warn"))))
+        return out
+
+    def _say_bg(self, text):
+        core = self._m.core
+        if getattr(core, "VOICE_ON", False):
+            threading.Thread(target=lambda: core.say("CHAT", text), daemon=True).start()
+
+    def _voice_control(self, heard):
+        """True when the phrase was a control command (handled here). Runs for every phrase, busy or not."""
+        core = self._m.core
+        if not heard or heard.lower().strip(" .!?,") in self._m.voice_engine.NOISE_TEXT:
+            return False
+        if interrupt.is_echo(heard, self._echo_lines()):
+            self.note(f"  (ignored: that was a hero's own voice: {heard[:50]})")
+            return True
+        text = (core.parse_wake(heard) or heard) if hasattr(core, "parse_wake") else heard
+        pend = self._voice_pending()
+        low = [p for p in pend if p[3]]
+        one = len(pend) == 1
+        kind, rest = interrupt.classify(text, busy=self.busy, speaking=self.speaking,
+                                        pending_voice_ok=1 if (one and len(low) == 1) else 0, pending=1 if one else 0)
+        if kind in ("stop", "correct"):          # same rule as every command: you must have called the heroes recently
+            called = core.parse_wake(heard) is not None or bool(core.parse_address(heard))
+            if not (called or time.time() < self.awake_until):
+                return False
+        if kind is None and pend and (interrupt._YES.match(text) or interrupt._NO.match(text)):
+            self.note("  (that request needs the screen: use Approve / Reject)" if one
+                      else f"  ({len(pend)} requests are waiting: use the Approvals card)")
+            self._say_bg("That one needs the screen." if one else "Several requests are waiting. Please use the screen.")
+            return True
+        if kind == "deny" and interrupt._STOP.match(text):
+            kind = "stop"                        # "stop" on an open question means: refuse it AND drop the job
+        if kind in ("approve", "deny"):
+            ok = kind == "approve"
+            who, pid, title = pend[0][0], pend[0][1], pend[0][2]
+            core.log(f"[voice approval] heard {heard!r} -> {'approved' if ok else 'denied'}: {str(title)[:120]}")
+            self.note(f"  Voice: {'approved' if ok else 'denied'} - {str(title).splitlines()[0][:100]}", "ok" if ok else "bad")
+            self.answer(pid, ok) if who == "prompt" else self.decide(pid, ok)
+            self._say_bg("Approved." if ok else "Denied.")
+            return True
+        if kind == "emergency":
+            self.note("  Voice: EMERGENCY STOP", "bad")
+            self._cancel_current("emergency stop")
+            if not (self.approvals and self.approvals.get("stopped")):
+                self.stop_toggle()          # engaging is allowed by voice; RESUME stays a button on purpose
+            self._say_bg("Emergency stop. Everything is halted. Press resume on the screen when you are ready.")
+            return True
+        if kind == "stop":
+            self.note("  Voice: stop")
+            self._cancel_current("stop")
+            self._say_bg("Stopped.")
+            return True
+        if kind == "correct":
+            self.note(f"  Voice: correction - dropping the current job. New order: {rest}")
+            self._cancel_current("correction")
+            self.awake_until = time.time() + AWAKE_SECONDS
+            self.send(rest, voice=True)
+            return True
+        return False
+
+    def _cancel_current(self, why):
+        """Stop talking, stop the running job at its next step, forget what was queued, refuse open questions, cancel running commands."""
+        try:
+            import avengers_voice
+            avengers_voice.stop_speaking()
+        except Exception:
+            pass
+        if self.busy:
+            interrupt.CANCEL.set()          # the Brain / specialist / plan loops look at this between steps
+        keep = []
+        try:
+            while True:
+                j = self.jobs.get_nowait()
+                if j[0] == "panels":
+                    keep.append(j)
+        except queue.Empty:
+            pass
+        for j in keep:
+            self.jobs.put(j)
+        self.waiting_heard.clear()
+        with self._lock:
+            pids = list(self.prompts)
+            rids = [p["id"] for p in (self.approvals or {}).get("pending", [])]
+            runs = [r["id"] for r in (self.approvals or {}).get("running", [])]
+        for pid in pids:
+            self.answer(pid, False)
+        if self.ready:
+            for rid in rids:
+                self.decide(rid, False)
+            for rid in runs:
+                self.cancel(rid)
+        self._bump()
 
     def _understand(self, audio):
         """audio -> (English command, what you said in Roman letters or '', seconds). Tenglish is turned into English by strict rules."""
@@ -587,6 +725,7 @@ class Backend:
         core = self._m.core
         while True:
             job = self.jobs.get()
+            interrupt.CANCEL.clear()      # a stop said for the PREVIOUS job must not kill this one
             try:
                 kind = job[0]
                 if kind == "req":
@@ -650,7 +789,7 @@ class Backend:
         core = self._m.core
         if core.VOICE_ON:
             try:
-                core.say("CHAT", "I need your permission. Please check the screen.")
+                core.say("CHAT", self._ask_line(message))
             except Exception:
                 pass
         self.note(f"[PERMISSION] {message}", "perm")
@@ -660,6 +799,15 @@ class Backend:
         self._end_ask(pid)
         self.note("  -> allowed" if ok else "  -> denied", "ok" if ok else "bad")
         return ok
+
+    def _ask_line(self, message, tags=None):
+        """What the hero says out loud when he needs permission: low-risk ones can be answered with 'yes' / 'no'."""
+        core = self._m.core
+        ok_re = getattr(core, "VOICE_OK_RE", None)
+        msg = str(message or "")
+        if self.ears and getattr(core, "VOICE_APPROVE", True) and ok_re and ok_re.match(msg) and "Warning:" not in msg and not tags:
+            return f"{msg.strip().splitlines()[0][:120]}. Say yes or no."
+        return "I need your permission. Please check the screen."
 
     def _delete_ask(self, p):
         """voice_rules asks (from any thread) whether to delete a file; the answer is reported back through the worker."""
@@ -711,7 +859,8 @@ class Backend:
             self._seen.add(p["id"])
             self.note(f"[PERMISSION] {p.get('description', '')}", "perm")
             if self._m.core.VOICE_ON:
-                threading.Thread(target=lambda: self._m.core.say("CHAT", "I need your permission. Please check the screen."), daemon=True).start()
+                line = self._ask_line(p.get("description", ""), p.get("tags"))
+                threading.Thread(target=lambda ln=line: self._m.core.say("CHAT", ln), daemon=True).start()
 
     @staticmethod
     def _bg(fn, *a):

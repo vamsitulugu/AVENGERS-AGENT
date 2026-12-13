@@ -13,6 +13,7 @@ character who answered. Sentence 2 is prepared while sentence 1 is playing, so r
 Language:  AVENGERS_VOICE_LANG=te  (or the GUI checkbox) for Telugu. Default: en.
 """
 import asyncio
+import collections
 import os
 import queue
 import re
@@ -59,6 +60,10 @@ TE_EDGE = {
 
 _PLAY_LOCK = threading.Lock()   # one voice at a time, so an instant "on it" and the final answer never overlap
 _STOP = threading.Event()       # set by stop_speaking(): cuts the current line short (barge-in)
+# phase 11: the echo canceller needs to know exactly what the speakers play, and the echo guard what was said
+REFERENCE_HOOK = None           # REFERENCE_HOOK(samples, rate) just before a clip plays; REFERENCE_END_HOOK() when it stops
+REFERENCE_END_HOOK = None
+SPOKEN = collections.deque(maxlen=12)   # (time, text) of the last lines a hero said aloud
 _WARNED = set()
 
 
@@ -414,6 +419,12 @@ def _play_direct(path):
         raise RuntimeError("empty audio")
     dev = os.environ.get("AVENGERS_SPEAKER")
     dev = int(dev) if dev and dev.isdigit() else (dev or None)
+    hook = REFERENCE_HOOK
+    if hook:
+        try:
+            hook(audio, PLAY_RATE)
+        except Exception:
+            pass
     sd.play(audio, PLAY_RATE, device=dev)
     end = time.time() + len(audio) / PLAY_RATE + 2.0
     try:
@@ -426,6 +437,11 @@ def _play_direct(path):
             time.sleep(0.03)
     finally:
         sd.stop()
+        if REFERENCE_END_HOOK:
+            try:
+                REFERENCE_END_HOOK()
+            except Exception:
+                pass
 
 
 def _play_audio(path):
@@ -524,6 +540,7 @@ def speak_as(label, text, fallback=None, telugu_text=None):
     text = clean_for_speech(say_naturally(text))
     if not text:
         return
+    SPOKEN.append((time.time(), text))
     te = LANG.startswith("te") or bool(telugu_text)
     if FAST and not te:
         with _PLAY_LOCK:

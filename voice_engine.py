@@ -7,8 +7,11 @@ Now:    ONE microphone stream stays open the whole time. Speech is cut into phra
   mic stream -> Endpointer (adaptive noise floor, adaptive end-of-speech) -> utterance queue -> Transcriber
   Transcriber: offline Whisper. English mode = 'base.en'. Telugu mode = multilingual 'small' that first decides
                between Telugu and English for each phrase, because Tenglish people switch in the middle of a sentence.
-  Half duplex: while a hero speaks the ears are muted (nothing the speakers say is ever heard back).
-  Barge-in (optional, best with headphones): talk over a hero and he stops at once.
+  Half duplex until the echo canceller has learned the room: while a hero speaks the ears are muted.
+  Phase 11 full duplex: the sound a hero plays is also fed to an echo canceller (EchoCanceller below), which subtracts it
+  from the microphone. Once it has learned your room (about 8 dB, 1-2 s of speech) you can talk over a hero: he stops at
+  once and your sentence is heard. Without a reference (other players) or before it has learned, nothing changes.
+  Barge-in on raw loudness (best with headphones): AVENGERS_BARGE_IN=1.   Turn the canceller off: AVENGERS_AEC=0.
 
 Everything that is not the microphone or the Whisper model is plain logic and is unit-tested without any hardware."""
 import collections
@@ -173,6 +176,94 @@ class Transcriber:
 STT_AUTO = Transcriber(os.environ.get("AVENGERS_STT_MODEL", "small"))   # multilingual: Telugu + English
 
 
+# ============================================================== echo cancellation (pure numpy)
+class EchoCanceller:
+    """Partitioned-block frequency-domain adaptive filter (the classic PBFDAF used in speakerphones).
+
+    It learns how the speaker sound (reference) reaches the microphone and subtracts that prediction, so a hero can keep
+    talking while your own voice still comes through.  Blocks are BLOCK samples (40 ms) at 16 kHz; `partitions` blocks of
+    history are modelled (default 12 = 480 ms: output latency + room).  Pure numpy, no hardware.
+
+    process(mic, ref) -> cleaned block.  Adaptation is frozen when the mic is much louder than the predicted echo
+    (you are talking over the hero, 'double talk') so your voice is not learned as echo."""
+
+    def __init__(self, block=BLOCK, partitions=12, mu=0.6):
+        import numpy as np
+        self.np = np
+        self.B, self.P, self.mu = block, partitions, mu
+        n = 2 * block
+        self.W = np.zeros((partitions, n // 2 + 1), dtype=np.complex64)
+        self.X = np.zeros((partitions, n // 2 + 1), dtype=np.complex64)
+        self.xbuf = np.zeros(n, dtype=np.float32)
+        self.pow = np.full(n // 2 + 1, 1e-3, dtype=np.float32)
+        self.erle = 0.0                  # smoothed echo reduction in dB (how well the filter has learned the room)
+        self._pm, self._pe = 1e-8, 1e-8
+        self._base = None                # slow baseline of the residual while only the hero is talking
+        self._coup = None                # slow baseline of mic power / reference power while only the hero is talking
+        self._hang = 0                   # blocks still frozen after double talk was last seen
+        self._conv, self._bad = False, 0 # latched 'the filter knows this room' + how long it has looked wrong
+        self.frozen = 0                  # blocks skipped because of double talk (for tests / status)
+
+    def reset(self):
+        self.W[:] = 0
+        self.X[:] = 0
+        self.xbuf[:] = 0
+        self.erle, self._pm, self._pe, self._base, self._coup, self._hang = 0.0, 1e-8, 1e-8, None, None, 0
+        self._conv, self._bad = False, 0
+
+    def process(self, mic, ref):
+        np, B = self.np, self.B
+        mic = np.asarray(mic, dtype=np.float32)
+        ref = np.asarray(ref, dtype=np.float32)
+        if len(ref) != B:
+            ref = np.pad(ref[:B], (0, max(0, B - len(ref))))
+        self.xbuf = np.concatenate([self.xbuf[B:], ref])
+        Xn = np.fft.rfft(self.xbuf).astype(np.complex64)
+        self.X = np.roll(self.X, 1, axis=0)
+        self.X[0] = Xn
+        y = np.fft.irfft((self.W * self.X).sum(axis=0))[B:].astype(np.float32)
+        e = mic - y
+        ref_pow = float(np.mean(ref * ref))
+        mic_pow, e_pow, y_pow = float(np.mean(mic * mic)), float(np.mean(e * e)), float(np.mean(y * y))
+        self.pow = 0.9 * self.pow + 0.1 * (np.abs(Xn) ** 2).astype(np.float32)
+        if ref_pow < 1e-7:
+            return e                      # nothing is playing: nothing to learn
+        # echo return loss tracking
+        self._pm = 0.9 * self._pm + 0.1 * mic_pow
+        self._pe = 0.9 * self._pe + 0.1 * e_pow
+        self.erle = 10.0 * float(np.log10((self._pm + 1e-9) / (self._pe + 1e-9)))
+        # double talk: once the filter has some skill, a residual that suddenly jumps far above its own baseline is YOUR
+        # voice (or the room changed). Do not learn from it, and do not let it move the baseline.
+        if self._base is None:
+            self._base = e_pow
+        ratio = mic_pow / (ref_pow + 1e-9)
+        if self._coup is None:
+            self._coup = ratio
+        if self.erle > 8.0:
+            self._conv, self._bad = True, 0
+        elif self._conv and self._hang == 0:
+            self._bad = self._bad + 1 if self.erle < 3.0 else 0
+            if self._bad > 75:            # 3 s of no echo reduction outside double talk: the room or the device changed
+                self._conv, self._bad, self._base = False, 0, None
+        conv = self._conv
+        talk = conv and e_pow > 3.0 * self._base + 1e-6
+        if talk:
+            self._hang = 8                # 320 ms of caution after the last sign of your voice
+        if self._hang > 0:
+            self._hang -= 1
+            self.frozen += 1
+            return e
+        self._base = (0.98 * self._base + 0.02 * e_pow) if conv else max(e_pow, 1e-9)
+        self._coup = 0.98 * self._coup + 0.02 * ratio
+        E = np.fft.rfft(np.concatenate([np.zeros(B, dtype=np.float32), e])).astype(np.complex64)
+        denom = self.P * self.pow + 1e-4
+        G = np.conj(self.X) * E / denom
+        g = np.fft.irfft(G, axis=1)
+        g[:, B:] = 0                      # gradient constraint: keeps each partition a true B-sample filter
+        self.W += (self.mu if self._conv else min(1.0, self.mu * 1.7)) * np.fft.rfft(g, axis=1).astype(np.complex64)
+        return e
+
+
 # ============================================================== the always-open microphone
 class Ears:
     """Keeps the microphone open and hands every finished phrase to on_utterance(audio) on a worker thread.
@@ -191,6 +282,14 @@ class Ears:
         self._barge_loud = 0
         self.state = "stopped"
         self._threads = []
+        # phase 11: echo canceller + the reference (what the speakers are playing, at 16 kHz, consumed one mic block at a time)
+        self.aec_on = os.environ.get("AVENGERS_AEC", "1") != "0"
+        self.aec = EchoCanceller() if self.aec_on else None
+        self._ref, self._ref_pos, self._tail = None, 0, 0
+        self._ref_lock = threading.Lock()
+        self._res_base = 0.0
+        self.aec_barges = 0
+        self._barged = False
 
     # ---- control
     def start(self):
@@ -211,16 +310,84 @@ class Ears:
     def mute(self):
         """A hero is speaking. Nothing is heard until unmute()."""
         self._speaking = True
+        self._barged = False
         self._barge_loud = 0
         self.ep.reset()
         self._set("muted")
 
     def unmute(self, tail=0.6):
         """Hero finished. A short tail is still ignored so the end of the speaker sound is not heard."""
+        if self._barged:                  # you talked over the hero: what you are saying right now must not be thrown away
+            self._barged = False
+            self._speaking = False
+            return
         self._speaking = False
         self._muted_until = time.time() + tail
         self.ep.reset()
         self._drain()
+
+    def feed_reference(self, audio, rate):
+        """A hero starts playing `audio` (mono float samples at `rate`). Called right before the sound goes out."""
+        if not self.aec_on:
+            return
+        try:
+            import numpy as np
+            a = np.asarray(audio, dtype=np.float32).reshape(-1)
+            if rate != RATE and len(a):
+                n = int(len(a) * RATE / rate)
+                a = np.interp(np.linspace(0, len(a) - 1, n), np.arange(len(a)), a).astype(np.float32)
+            with self._ref_lock:
+                self._ref, self._ref_pos = a, 0
+        except Exception:
+            pass
+
+    def end_reference(self):
+        """Playback stopped or finished: the canceller keeps running for 0.5 s for the tail of the echo."""
+        with self._ref_lock:
+            self._ref = None
+
+    def _ref_block(self):
+        """The next 40 ms of what the speakers are playing, or None when nothing is playing and the echo tail is over."""
+        import numpy as np
+        with self._ref_lock:
+            if self._ref is not None:
+                seg = self._ref[self._ref_pos:self._ref_pos + BLOCK]
+                self._ref_pos += BLOCK
+                if self._ref_pos >= len(self._ref):
+                    self._ref = None
+                self._tail = 14                      # ~0.56 s of room echo after the last reference sample
+                return np.pad(seg, (0, BLOCK - len(seg))) if len(seg) < BLOCK else seg
+            if self._tail > 0:
+                self._tail -= 1
+                return np.zeros(BLOCK, dtype=np.float32)
+        return None
+
+    def _clean(self, block):
+        """Mic block -> mic block with the hero's own voice subtracted (unchanged when nothing is playing)."""
+        if not self.aec_on or len(block) != BLOCK:
+            return block
+        ref = self._ref_block()
+        if ref is None:
+            return block
+        try:
+            return self.aec.process(block, ref)
+        except Exception:
+            self.aec_on = False                      # a canceller that breaks must never break the ears
+            return block
+
+    def aec_ready(self):
+        # latched on purpose: the smoothed ERLE number drops while YOU talk, which is exactly when this must stay on
+        return bool(self.aec_on and self.aec is not None and self.aec._conv)
+
+    def _aec_barge(self, raw, clean):
+        """True when YOU are talking over a hero: the cleaned signal rises clearly above the leftover-echo baseline."""
+        level = _rms(clean)
+        thr = max(float(os.environ.get("AVENGERS_AEC_BARGE_LEVEL", "0.02")), self.ep.floor * 6)
+        rise = level > max(thr, 2.5 * self._res_base)
+        if not rise:
+            self._res_base = 0.95 * self._res_base + 0.05 * level
+        self._barge_loud = self._barge_loud + 1 if rise else 0
+        return self._barge_loud * BLOCK_SECONDS >= 0.32
 
     def _drain(self):
         try:
@@ -289,12 +456,27 @@ class Ears:
                 if len(first) == 20:
                     self.ep.calibrate(first)
                 continue
+            raw = block
+            block = self._clean(raw)               # hero's own sound removed (when a reference is playing)
             if self._speaking:
-                if self.barge_in:
+                if self.aec_ready():
+                    self.ep._pre.append(block)
+                    if self._aec_barge(raw, block):   # you are talking over a hero and the canceller can tell
+                        self._barge_loud = 0
+                        self.aec_barges += 1
+                        self._barged = True
+                        if self.on_barge:
+                            self.on_barge()
+                        self._speaking = False
+                        self.ep.speaking, self.ep._chunks = True, list(self.ep._pre)
+                        self.ep._loud, self.ep._silent = self.ep.onset_blocks, 0
+                        self._set("hearing")
+                elif self.barge_in:
                     self._barge_loud = self._barge_loud + 1 if _rms(block) > max(barge_thr, self.ep.floor * 8) else 0
                     self.ep._pre.append(block)
                     if self._barge_loud * BLOCK_SECONDS >= 0.4:   # real speech over the hero, not a click
                         self._barge_loud = 0
+                        self._barged = True
                         if self.on_barge:
                             self.on_barge()
                         self._speaking = False

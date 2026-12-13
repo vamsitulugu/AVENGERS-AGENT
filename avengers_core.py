@@ -25,6 +25,8 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import urlparse
 
+from team.interrupt import CANCEL, cancelled   # phase 11: a spoken "stop" sets CANCEL; the loops below check it between steps
+
 import requests
 
 VERSION = "0.9.0"
@@ -1332,8 +1334,12 @@ def run_specialist(label, user_text, chat_log):
         return summarize_actions(actions), actions
 
     for step in range(1, MAX_STEPS + 1):
+        if cancelled():
+            return "Stopped, boss. I dropped that job.", actions
         emit("thinking", label=label)
         msg = call_model(messages, schema or None)
+        if cancelled():
+            return "Stopped, boss. I dropped that job.", actions
         messages.append(msg)
         calls = msg.get("tool_calls") or []
         if not calls:
@@ -2358,10 +2364,14 @@ def run_brain(user_text, chat_log):
     is_job = wants_action(user_text) or bool(ACTION_HINT.search(user_text) and not re.search(r"\?\s*$", user_text.strip()))
     actions, nudges, done_calls, bad_streak, pivoted = [], 0, set(), 0, False
     for step in range(1, BRAIN_STEPS + 1):
+        if cancelled():
+            return "Stopped, boss. I dropped that job.", actions
         emit("thinking", label="CAPTAIN")
         _compact(messages)
         schema = [TOOLS[n][1] for n in active] + [MORE_TOOLS_SCHEMA]
         msg = brain_call(messages, schema)
+        if cancelled():       # you said stop while the model was thinking: do not run what it just decided
+            return "Stopped, boss. I dropped that job.", actions
         messages.append(msg)
         calls = msg.get("tool_calls") or []
         if not calls:
@@ -2380,6 +2390,8 @@ def run_brain(user_text, chat_log):
                 _remember_recipe(user_text, actions)
             return reply, actions
         for call in calls:
+            if cancelled():
+                return "Stopped, boss. I dropped that job.", actions
             name = call["function"]["name"]
             args = call["function"].get("arguments") or {}
             if isinstance(args, str):
@@ -2624,6 +2636,10 @@ def plan_request(goal, chat_log, forced=None):
     emit("plan", steps=steps)
     ok_all, done = True, 0
     for i, st in enumerate(steps, 1):
+        if cancelled():
+            ok_all = False
+            print(paint(f"[PLAN] Stopped by you before step {i}.", "91"))
+            break
         label = forced or route_by_rules(st) or "CHAT"
         emit("step", label=label, index=i, total=len(steps), task=st)
         print(paint(f"\n--- Step {i}/{len(steps)}: {st}", "93"))
