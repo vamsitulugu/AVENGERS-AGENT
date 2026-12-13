@@ -62,6 +62,7 @@ export function createPanel(focus, IDS, META) {
       }
       kids.push(...t.body.map(byId));
     }
+    if (working && tab === 'Home') kids.push(thinking);
     const now = [...log.childNodes];
     if (kids.length !== now.length || kids.some((k, i) => k !== now[i])) log.replaceChildren(...kids);
   };
@@ -99,7 +100,16 @@ export function createPanel(focus, IDS, META) {
     </g><g id="globe" stroke="#8fd0ff" fill="none"><clipPath id="globeClip"><circle cx="450" cy="60" r="51"/></clipPath><circle cx="450" cy="60" r="52" fill="#0a4fc0" fill-opacity=".55" stroke-width="2"/>
     <g clip-path="url(#globeClip)"><g class="land" fill="#9fe0ff" stroke="none" opacity=".75"><path transform="translate(-110 0)" d="M418 34l14-12 16 3-3 10-11 3-4 12-9-5zM436 62l12 4 6 11-8 20-6-12zM458 28l20 5 12 14-10 8-8-9-9 3-7-10zM466 62l14-2 9 9-9 20-8-12z"/><path transform="translate(0 0)" d="M418 34l14-12 16 3-3 10-11 3-4 12-9-5zM436 62l12 4 6 11-8 20-6-12zM458 28l20 5 12 14-10 8-8-9-9 3-7-10zM466 62l14-2 9 9-9 20-8-12z"/></g></g>
     ${lines(4, (i) => `<ellipse class="meridian" cx="450" cy="60" rx="${i * 13 + 6}" ry="52" opacity=".6"/><ellipse cx="450" cy="${24 + i * 24}" rx="${i % 3 ? 50 : 38}" ry="6" opacity=".6"/>`)}</g></svg>` });
-  const mic = btn('', () => post('mic'), 'round mic'), go = btn('', send, 'primary'); mic.append(icon('Talk mode')); go.append(icon('Send'), 'Send');
+  let goRunning = false;   // the Send button turns into a spinning Stop button while the team works or talks
+  const mic = btn('', () => post('mic'), 'round mic'), go = btn('', () => (goRunning ? post('stopjob') : send()), 'primary'); mic.append(icon('Talk mode')); go.append(icon('Send'), 'Send');
+  const setGo = (on) => {
+    if (on === goRunning) return;
+    goRunning = on; go.classList.toggle('running', on); go.title = on ? 'Stop' : 'Send';
+    go.replaceChildren(...(on ? [el('i', { className: 'spin' }), 'Stop'] : [icon('Send'), 'Send']));
+  };
+  // "thinking" row at the end of the chat while the team works (three bouncing dots + a moving shine on the words)
+  const thinking = el('div', { className: 'thinking' }, el('span', { className: 'dots' }, el('u'), el('u'), el('u')), el('em', { textContent: 'Thinking…' }));
+  let working = false;
   const header = el('header', {}, scene, el('img', { className: 'brand', src: 'banner.png?v=1', alt: 'Avengers Agent' }),
     el('div', { className: 'name' }),
     el('div', { className: 'card' }, el('div', { className: 'row' }, online, clock), status), gear, bell);
@@ -137,6 +147,8 @@ export function createPanel(focus, IDS, META) {
   const apply = (s) => {
     snap = s;
     setGate(s);
+    working = !!s.busy; setGo(!!(s.busy || s.speaking));
+    thinking.lastChild.textContent = s.plan ? s.plan.replace(/^Plan: /, '') : 'Thinking…';
     if (s.epoch !== epoch) { epoch = s.epoch; rows.clear(); folds.clear(); if (tab === 'Home') log.replaceChildren(); }
     const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     for (const [id, node] of rows) if (id < s.first) { node.remove(); rows.delete(id); }

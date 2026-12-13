@@ -622,6 +622,16 @@ class Backend:
             return True
         return False
 
+    def stop_job(self):
+        """The Stop button: same as saying "stop" - stop talking, stop the running job at its next step, drop what was queued."""
+        if not self.ready:
+            return {"ok": False, "error": "not ready"}
+        if not (self.busy or self.speaking):
+            return {"ok": True, "idle": True}
+        self.note("  Stopped.")
+        self._cancel_current("stop button")
+        return {"ok": True}
+
     def _cancel_current(self, why):
         """Stop talking, stop the running job at its next step, forget what was queued, refuse open questions, cancel running commands."""
         try:

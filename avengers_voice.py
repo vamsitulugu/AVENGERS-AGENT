@@ -702,8 +702,54 @@ def _ask_model(call_model, messages):
         return ""
 
 
+SPEAK_SHORT = int(os.environ.get("AVENGERS_SPEAK_MAX", "170"))   # a longer answer is summarised for the ears; the full text stays on screen
+
+
+def brief(text, limit=None):
+    """The first sentence or two of a text, cut at a sentence end, at most `limit` characters (what is safe to read out loud)."""
+    limit = limit or SPEAK_SHORT
+    t = re.sub(r"^\W*(?:sure|certainly|of course|okay|ok|absolutely|great|alright)\b[!.,]*\s*", "", clean_for_speech(text), flags=re.I)
+    if len(t) <= limit:
+        return t
+    out = ""
+    for part in re.split(r"(?<=[.!?])\s+", t):
+        if out and len(out) + len(part) + 1 > limit:
+            if len(out) < 40:                 # too short to be useful: take on from the next sentence and cut below
+                out = out + " " + part
+            break
+        out = (out + " " + part).strip()
+        if len(out) >= limit * 0.6:
+            break
+    if len(out) > limit:
+        out = out[:limit].rsplit(" ", 1)[0].rstrip(",;:- ") + "."
+    return out
+
+
+def short_spoken(label, user_text, reply, ok, call_model):
+    """What the hero SAYS for a long answer: 'Yes boss, ... <the result in one simple sentence>. Details are on your screen.'
+    Short answers are read as they are. The model writes the summary; if it is slow or off-topic, the first sentence is used."""
+    clean = clean_for_speech(reply)
+    if len(clean) <= SPEAK_SHORT:
+        return clean
+    tail = " The full answer is on your screen."
+    fallback = ("Yes boss, done. " if ok else "Sorry boss, that did not work. ") + brief(clean, SPEAK_SHORT - 30) + tail
+    if os.environ.get("AVENGERS_SPEAK_AI", "1") == "0":
+        return fallback
+    sysmsg = (f"You are {NAMES.get(label, NAMES['CHAT'])}. You are talking OUT LOUD to your boss. "
+              + ("It worked, so start with 'Yes boss'. " if ok else "It did not work, so start with 'Sorry boss'. ")
+              + "Then say the main result in ONE simple short sentence (under 25 words), using only facts from the text. "
+              "No lists, no markdown, no emojis. Do not read the whole text. Do not add a question.")
+    msg = [{"role": "system", "content": sysmsg},
+           {"role": "user", "content": f"Boss asked: {user_text}\nText: {clean[:1500]}"}]
+    out = " ".join(_ask_model(call_model, msg).replace("*", "").replace("#", "").split())
+    if not out or len(out) > SPEAK_SHORT + 60 or not relates_to(out, clean):
+        return fallback
+    return out + tail
+
+
 def persona_line(label, user_text, result, ok, call_model, acked=False, tools=()):
     """What the hero SAYS to you: made live by the model from what really happened, then a follow-up question."""
+    result = brief(result)
     fallback = (f"{HELLO.get(label, 'Hi boss.')} " if not acked else "") + (result if ok else "That did not work. " + result)
     fallback = fallback.strip() + " " + ASK.get(label, "What next?")
     sysmsg = (f"You are {NAMES.get(label, NAMES['CHAT'])}. You are talking OUT LOUD to your boss. Reply in 1 or 2 SHORT spoken sentences, "

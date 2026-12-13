@@ -1765,12 +1765,12 @@ def present(label, how, user_text, reply, actions, chat_log):
             ok = not actions or all(a[2] for a in actions)
             quiet = how.startswith("voice rule")
             if label != "CHAT" and actions and not quiet:   # a hero did real work: he talks to you about it, live, and asks what next
-                line = _speakable(reply) if any(a[0] in ("list_dir", "web_search") for a in actions) else avengers_voice.persona_line(label, user_text, _speakable(reply), ok, _fast_call, acked=bool(_ACKED.get(label)),
+                line = avengers_voice.short_spoken(label, user_text, _speakable(reply), ok, _fast_call) if any(a[0] in ("list_dir", "web_search") for a in actions) else avengers_voice.persona_line(label, user_text, _speakable(reply), ok, _fast_call, acked=bool(_ACKED.get(label)),
                                             tools=[a[0] for a in actions])
                 print(paint(f"  [{spec['title']} says] ", spec["color"]) + line)
                 FOLLOWUP = (label, time.time())
             else:
-                line = _speakable(reply)
+                line = avengers_voice.short_spoken(label, user_text, _speakable(reply), ok, _fast_call)   # long answers: a short spoken summary, the full text is on screen
             _ACKED.clear()
             say(label, line)
         except Exception:
