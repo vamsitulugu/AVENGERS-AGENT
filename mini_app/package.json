@@ -1,0 +1,9 @@
+{
+  "name": "avengers-mini",
+  "version": "1.0.0",
+  "description": "Floating hero window for AVENGERS: the active hero stays on top of every app",
+  "main": "main.js",
+  "private": true,
+  "scripts": { "start": "electron ." },
+  "devDependencies": { "electron": "45.0.0" }
+}

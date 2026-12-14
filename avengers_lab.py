@@ -219,6 +219,7 @@ def main():
     except Exception as e:
         print(f"  [phone remote skipped: {e}]")
     open_window(url)
+    start_mini()
     why = None
     try:
         while not why:
@@ -232,12 +233,40 @@ def main():
         _quit_now()
 
 
+MINI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mini_app")
+MINI_PROC = None
+
+
+def start_mini():
+    """The floating hero window (Electron, see mini_app/). Starts by itself once install_mini.ps1 has been run. AVENGERS_MINI=0 turns it off."""
+    global MINI_PROC
+    if os.name != "nt" or os.environ.get("AVENGERS_MINI", "1") == "0":
+        return
+    exe = os.path.join(MINI_DIR, "node_modules", "electron", "dist", "electron.exe")
+    if not os.path.isfile(exe):
+        print("  [floating hero: not installed yet - run install_mini.ps1 once]")
+        return
+    try:
+        MINI_PROC = subprocess.Popen([exe, MINI_DIR], cwd=MINI_DIR, env={**os.environ, "AVENGERS_LAB_PORT": str(PORT)})
+    except Exception as e:
+        print(f"  [floating hero skipped: {e}]")
+
+
+def stop_mini():
+    try:
+        if MINI_PROC and MINI_PROC.poll() is None:
+            MINI_PROC.terminate()
+    except Exception:
+        pass
+
+
 def _quit_now():
     """Run the exit handlers (they stop the computer service), then leave for good: no thread may keep the process alive."""
     try:
         sys.stdout.flush()
     except Exception:
         pass
+    stop_mini()
     try:
         atexit._run_exitfuncs()
     except Exception:

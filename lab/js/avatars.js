@@ -11,7 +11,7 @@ import { BACK, DESK } from './layout.js';
 // Each model is auto-scaled to a heroic height and stands at its slot in the team lineup on the central platform, facing the viewer.
 // They never walk anywhere: when their agent is chosen / working their floor ring and a light beam switch on in the agent colour.
 // Tuning without editing code: open the lab with ?yaw=ironman:180,hulk:90 (turn a model) and/or ?h=hulk:2.8 (height in metres).
-const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so the characters read clearly from the wide shot
+export const CONFIG = {  // heights are deliberately heroic-scale (about 1.7x life) so the characters read clearly from the wide shot
   ironman: { match: /iron/i, height: 3.2, yaw: 0, anim: { fingers: 0.5, armsDown: { out: 0.24, fwd: 0.04 } } },
   captain: { match: /captain|america/i, height: 3.3, yaw: 0, hide: /thor|hammer|mjolnir/i },  // the supplied file also contains Thor's hammer
   spiderman: { match: /spider/i, height: 3.0, yaw: 0, anim: { fingers: 0.9, armsDown: { out: 0.16, fwd: 0.04 } } },
@@ -31,13 +31,13 @@ function shrink(tex) {  // 4K textures x 5 characters would not fit a 6 GB lapto
   const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, c.width, c.height);
   tex.image = c; tex.needsUpdate = true; if (im.close) im.close();
 }
-function makeEnv(renderer) {  // tiny studio-style reflection map in the lab's colours, so metal (Iron Man) is not black
+export function makeEnv(renderer) {  // tiny studio-style reflection map in the lab's colours, so metal (Iron Man) is not black
   const sc = new THREE.Scene(); sc.background = new THREE.Color(0x05080c);
   const panel = (hex, k, w, h, x, y, z) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(k), side: THREE.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); sc.add(m); };
   panel(0xdff6ff, 5, 16, 3, 0, 9, 0); panel(0x2fd6ff, 3, 3, 9, -9, 3, 0); panel(0x2fd6ff, 3, 3, 9, 9, 3, 0); panel(0xdff6ff, 1.5, 12, 4, 0, 2, 10); panel(0xff3b3b, 1.5, 8, 1.2, 0, 1, -10);
   const pm = new THREE.PMREMGenerator(renderer), env = pm.fromScene(sc, 0.03).texture; pm.dispose(); return env;
 }
-function prepare(root, env, stats) {
+export function prepare(root, env, stats) {
   let tris = 0; const seen = new Set();
   root.traverse((o) => {
     if (!o.isMesh) return;
@@ -52,7 +52,7 @@ function prepare(root, env, stats) {
   });
   stats.tris = Math.round(tris); root.traverse((o) => { if (o.isMesh) o.castShadow = tris < SHADOW_TRIS; });
 }
-function normalise(holder, root, height) {
+export function normalise(holder, root, height) {
   root.updateMatrixWorld(true); const box = new THREE.Box3().setFromObject(root), v = new THREE.Vector3(); box.getSize(v);
   root.scale.multiplyScalar(height / (v.y || 1)); root.updateMatrixWorld(true);
   box.setFromObject(root); box.getCenter(v); root.position.x -= v.x; root.position.z -= v.z; root.position.y -= box.min.y;
@@ -60,7 +60,7 @@ function normalise(holder, root, height) {
 
 // three r160 dropped KHR_materials_pbrSpecularGlossiness, so such files (the Captain America model) lost every texture and rendered pale grey.
 // This loader plugin converts those materials to MeshStandardMaterial: diffuse texture -> map, glossiness -> roughness, non-metal.
-class SpecGlossPlugin {
+export class SpecGlossPlugin {
   constructor(parser) { this.parser = parser; this.name = 'KHR_materials_pbrSpecularGlossiness'; }
   getMaterialType(i) { const e = this.parser.json.materials[i].extensions; return e && e[this.name] ? THREE.MeshStandardMaterial : null; }
   extendMaterialParams(i, params) {
