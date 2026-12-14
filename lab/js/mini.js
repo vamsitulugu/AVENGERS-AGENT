@@ -19,7 +19,7 @@ const FRAME = { hulk: 1.32, ironman: 1.05 };   // how much of the body fits the 
 // ---------------------------------------------------------------- scene
 const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight, false); renderer.setClearColor(0x000000, 0);
+renderer.setPixelRatio(Math.max(1, Math.min(devicePixelRatio, 1.5))); renderer.setSize(innerWidth, innerHeight, false); renderer.setClearColor(0x000000, 0);
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.1; renderer.outputColorSpace = THREE.SRGBColorSpace;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, innerWidth / innerHeight, 0.05, 200), env = makeEnv(renderer);
 const hemi = new THREE.HemisphereLight(0xcfeeff, 0x1a2128, 0.9), key = new THREE.DirectionalLight(0xffffff, 2.2), rim = new THREE.DirectionalLight(0x2fd6ff, 1.6);
@@ -116,10 +116,24 @@ function paintCard() {
   $('stt').textContent = stt; $('state').className = cls; $('step').textContent = step; $('say').textContent = text;
   $('dots').classList.toggle('on', busy); $('stop').classList.toggle('on', busy || speaking); $('mic').classList.toggle('on', /listen|hear/i.test(mic) || !!(panel.toggles && panel.toggles.talk));
 }
-$('stop').onclick = () => post('stopjob'); $('mic').onclick = () => post('mic'); $('x').onclick = () => api.hide();
+$('stop').onclick = () => post('stopjob'); $('mic').onclick = () => post('mic');
 
 // click-through: the window passes every click to the app underneath, except over the hero's body (not the empty background) and the card
-let over = false, dragging = false;
+let over = false, dragging = false, locked = false, menuTimer = null; const menu = $('menu');
+try { locked = localStorage.getItem('miniLocked') === '1'; } catch (e) { /* not saved */ }
+function paintLock() { document.body.classList.toggle('locked', locked); $('m-slide').classList.toggle('sel', !locked); $('m-fixed').classList.toggle('sel', locked); }
+function setLocked(v) { locked = v; try { localStorage.setItem('miniLocked', v ? '1' : '0'); } catch (e) { /* not saved */ } paintLock(); closeMenu(); }
+function closeMenu() { clearTimeout(menuTimer); menu.classList.remove('on'); }
+function openMenu(x, y) {   // right-click menu: Slide / Fixed / Close
+  paintLock(); menu.classList.add('on'); clearTimeout(menuTimer);
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px'; menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
+  over = true; api.ignoreMouse(false); menuTimer = setTimeout(closeMenu, 8000);
+}
+menu.addEventListener('mouseleave', () => { clearTimeout(menuTimer); menuTimer = setTimeout(closeMenu, 500); });
+menu.addEventListener('mouseenter', () => clearTimeout(menuTimer));
+$('m-slide').onclick = () => setLocked(false); $('m-fixed').onclick = () => setLocked(true); $('m-close').onclick = () => { closeMenu(); api.hide(); };
+addEventListener('contextmenu', (e) => { e.preventDefault(); if (over || (e.target.closest && e.target.closest('.ui'))) openMenu(e.clientX, e.clientY); });
+paintLock();
 function interactiveAt(x, y) {
   const el = document.elementFromPoint(x, y); if (el && el.closest && el.closest('.ui') && el.id !== 'load') return true;
   try {
@@ -129,7 +143,7 @@ function interactiveAt(x, y) {
 }
 addEventListener('mousemove', (e) => { if (dragging) return; const on = interactiveAt(e.clientX, e.clientY); if (on !== over) { over = on; api.ignoreMouse(!on); } });
 document.addEventListener('mouseleave', () => { if (!dragging && over) { over = false; api.ignoreMouse(true); } });
-addEventListener('mousedown', (e) => { if (e.button === 0 && over && !(e.target.closest && e.target.closest('button'))) { dragging = true; api.drag(true); } });
+addEventListener('mousedown', (e) => { if (!(e.target.closest && e.target.closest('#menu'))) closeMenu(); if (!locked && e.button === 0 && over && !(e.target.closest && e.target.closest('button, #menu'))) { dragging = true; api.drag(true); } });
 addEventListener('mouseup', () => { if (dragging) { dragging = false; api.drag(false); } });
 addEventListener('blur', () => { if (dragging) { dragging = false; api.drag(false); } });
 

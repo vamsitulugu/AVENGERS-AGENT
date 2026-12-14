@@ -14,7 +14,8 @@ process.on('uncaughtException', (e) => log('UNCAUGHT', e && e.stack || e));
 
 const PORT = process.env.AVENGERS_LAB_PORT || '8765';
 const ORIGIN = `http://127.0.0.1:${PORT}`;
-const W = 360, H = 500, LINGER_MS = 30000;
+const SCALE = Math.min(1.5, Math.max(0.3, parseFloat(process.env.AVENGERS_MINI_SCALE) || 0.6));   // 0.6 = 40% smaller than before (set AVENGERS_MINI_SCALE=1 for the old size)
+const W = Math.round(360 * SCALE), H = Math.round(500 * SCALE), LINGER_MS = 30000;
 let win = null, tray = null, mode = 'outside', prevMode = 'outside', labFront = false, active = false, lastActive = 0, dragTimer = null, fg = null;
 
 if (!app.requestSingleInstanceLock()) app.quit();   // a mini window is already running
@@ -26,6 +27,7 @@ function startPosition() {
   let p = { x: wa.x + wa.width - W - 16, y: wa.y + wa.height - H + 8 };   // bottom-right corner
   try {
     const s = JSON.parse(fs.readFileSync(posFile(), 'utf8'));
+    s.x += (s.w || 360) - W; s.y += (s.h || 500) - H;   // the window size changed: keep its bottom-right corner where it was
     if (screen.getAllDisplays().some((d) => s.x + 60 > d.bounds.x && s.x < d.bounds.x + d.bounds.width - 60 && s.y + 60 > d.bounds.y && s.y < d.bounds.y + d.bounds.height - 60)) p = s;
   } catch (e) { /* first run */ }
   return p;
@@ -49,7 +51,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(ORIGIN + '/')) e.preventDefault(); });
   const load = () => { if (win && !win.isDestroyed()) win.loadURL(`${ORIGIN}/mini.html`).catch(() => setTimeout(load, 2000)); };
   win.webContents.on('did-fail-load', (e, code, desc) => { log('page failed to load:', code, desc); setTimeout(load, 2000); });
-  win.webContents.on('did-finish-load', () => log('page loaded', ORIGIN + '/mini.html'));
+  win.webContents.on('did-finish-load', () => { win.webContents.setZoomFactor(SCALE); log('page loaded', ORIGIN + '/mini.html', 'scale', SCALE); });   // zoom shrinks the hero and the card together
   win.webContents.on('console-message', (e, level, msg) => { if (level >= 2) log('page', level === 3 ? 'ERROR' : 'warn', String(msg).slice(0, 300)); });
   load();
 }
@@ -108,7 +110,7 @@ ipcMain.on('mini:offline', (e) => { if (fromOurPage(e)) app.quit(); });
 ipcMain.on('mini:drag', (e, on) => {
   if (!fromOurPage(e) || !win || win.isDestroyed()) return;
   clearInterval(dragTimer); dragTimer = null;
-  if (!on) { const [x, y] = win.getPosition(); try { fs.writeFileSync(posFile(), JSON.stringify({ x, y })); } catch (err) { /* not important */ } return; }
+  if (!on) { const [x, y] = win.getPosition(); try { fs.writeFileSync(posFile(), JSON.stringify({ x, y, w: W, h: H })); } catch (err) { /* not important */ } return; }
   const c0 = screen.getCursorScreenPoint(), [x0, y0] = win.getPosition();
   dragTimer = setInterval(() => { const c = screen.getCursorScreenPoint(); win.setBounds({ x: x0 + c.x - c0.x, y: y0 + c.y - c0.y, width: W, height: H }); }, 16);   // setBounds, not setPosition: keeps the size fixed on scaled screens
 });
