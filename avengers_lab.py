@@ -248,6 +248,12 @@ def start_mini():
         return
     try:
         MINI_PROC = subprocess.Popen([exe, MINI_DIR], cwd=MINI_DIR, env={**os.environ, "AVENGERS_LAB_PORT": str(PORT)})
+        print(f"  [floating hero started (log: {os.path.join(os.environ.get('TEMP', '.'), 'avengers_mini.log')})]")
+
+        def watch(proc=MINI_PROC):
+            code = proc.wait()
+            print(f"  [floating hero closed (exit code {code}); if it was not you, see the log above]")
+        threading.Thread(target=watch, daemon=True).start()
     except Exception as e:
         print(f"  [floating hero skipped: {e}]")
 

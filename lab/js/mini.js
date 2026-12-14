@@ -134,12 +134,15 @@ addEventListener('mouseup', () => { if (dragging) { dragging = false; api.drag(f
 addEventListener('blur', () => { if (dragging) { dragging = false; api.drag(false); } });
 
 // ---------------------------------------------------------------- loop
+function pickHero() {   // who should be on screen: runs even while the window is hidden, so the hero is already loaded when it appears
+  const want = (labelToId[state.active]) || (performance.now() - say.at < 60000 && labelToId[say.who]) || labelToId[panel.forced] || wantId; if (want !== wantId) wantId = want;
+  if (gotState && gotPanel && (!cur || (wantId !== cur.id && !loading))) switchTo(wantId);   // not before the first answer: no wasted load of the wrong hero
+}
+setInterval(pickHero, 500);
 const clock = new THREE.Clock();
 function tick() {
   if (document.hidden) { clock.getDelta(); return; }
   const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime, a = cur;
-  const want = (labelToId[state.active]) || (performance.now() - say.at < 60000 && labelToId[say.who]) || labelToId[panel.forced] || wantId; if (want !== wantId) wantId = want;
-  if (gotState && gotPanel && (!cur || (wantId !== cur.id && !loading))) switchTo(wantId);   // not before the first answer: no wasted load of the wrong hero
   if (a) {
     const online = performance.now() - lastOk < 4000, v = online ? stationView(state, a.id) : { level: 0 }, talking = !!panel.speaking && online;
     a.k += ((v.level ? 1 : 0) - a.k) * Math.min(1, dt * 5); a.lean += ((v.level ? 0.07 : 0.03) - a.lean) * Math.min(1, dt * 4);

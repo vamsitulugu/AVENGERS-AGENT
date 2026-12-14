@@ -5,16 +5,22 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { spawn } = require('child_process');
+const LOG = path.join(os.tmpdir(), 'avengers_mini.log');   // look here if the window does not appear
+const log = (...a) => { try { fs.appendFileSync(LOG, new Date().toISOString().slice(11, 19) + '  ' + a.join(' ') + '\n'); } catch (e) { /* ignore */ } };
+try { fs.writeFileSync(LOG, ''); } catch (e) { /* ignore */ }
+process.on('uncaughtException', (e) => log('UNCAUGHT', e && e.stack || e));
 
 const PORT = process.env.AVENGERS_LAB_PORT || '8765';
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const W = 360, H = 500, LINGER_MS = 30000;
-let win = null, tray = null, mode = 'auto', prevMode = 'auto', labFront = false, active = false, lastActive = 0, dragTimer = null, fg = null;
+let win = null, tray = null, mode = 'outside', prevMode = 'outside', labFront = false, active = false, lastActive = 0, dragTimer = null, fg = null;
 
 if (!app.requestSingleInstanceLock()) app.quit();   // a mini window is already running
 
-const posFile = () => path.join(app.getPath('userData'), 'position.json');
+const posFile = () => path.join(app.getPath('userData'), 'position.json'), modeFile = () => path.join(app.getPath('userData'), 'mode.json');
+function loadMode() { try { const m = JSON.parse(fs.readFileSync(modeFile(), 'utf8')).mode; if (['auto', 'outside', 'hidden'].includes(m)) { mode = m; prevMode = m === 'hidden' ? 'outside' : m; } } catch (e) { /* first run */ } }
 function startPosition() {
   const wa = screen.getPrimaryDisplay().workArea;
   let p = { x: wa.x + wa.width - W - 16, y: wa.y + wa.height - H + 8 };   // bottom-right corner
@@ -42,7 +48,9 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(ORIGIN + '/')) e.preventDefault(); });
   const load = () => { if (win && !win.isDestroyed()) win.loadURL(`${ORIGIN}/mini.html`).catch(() => setTimeout(load, 2000)); };
-  win.webContents.on('did-fail-load', () => setTimeout(load, 2000));
+  win.webContents.on('did-fail-load', (e, code, desc) => { log('page failed to load:', code, desc); setTimeout(load, 2000); });
+  win.webContents.on('did-finish-load', () => log('page loaded', ORIGIN + '/mini.html'));
+  win.webContents.on('console-message', (e, level, msg) => { if (level >= 2) log('page', level === 3 ? 'ERROR' : 'warn', String(msg).slice(0, 300)); });
   load();
 }
 
@@ -55,8 +63,8 @@ function wanted() {
 function apply() {
   if (!win || win.isDestroyed()) return;
   const want = wanted();
-  if (want && !win.isVisible()) win.showInactive();
-  else if (!want && win.isVisible()) win.hide();
+  if (want && !win.isVisible()) { win.showInactive(); log('shown (front window is not the lab)'); }
+  else if (!want && win.isVisible()) { win.hide(); log('hidden: mode=' + mode + ' labFront=' + labFront + ' active=' + active); }
 }
 
 // Which window is in front? A tiny PowerShell loop prints its title; "AVENGERS LAB" in front = hide the mini.
@@ -71,12 +79,13 @@ while ($true) { $sb = New-Object System.Text.StringBuilder 256; [void][FG]::GetW
   try {
     fg = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true });
     let buf = '';
-    fg.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { labFront = /AVENGERS LAB/i.test(buf.slice(0, i)); buf = buf.slice(i + 1); } });
+    fg.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const t = buf.slice(0, i).trim(), was = labFront; labFront = /AVENGERS LAB/i.test(t); if (labFront !== was) log('front window:', JSON.stringify(t), '-> lab in front =', labFront); buf = buf.slice(i + 1); } });
+    fg.stderr.on('data', (d) => log('foreground watcher error:', String(d).slice(0, 200)));
     fg.on('exit', () => { fg = null; labFront = false; });
   } catch (e) { labFront = false; }
 }
 
-function setMode(m) { mode = m; if (m !== 'hidden') prevMode = m; buildTray(); apply(); }
+function setMode(m) { mode = m; if (m !== 'hidden') prevMode = m; try { fs.writeFileSync(modeFile(), JSON.stringify({ mode })); } catch (e) { /* ignore */ } log('mode ->', m); buildTray(); apply(); }
 function buildTray() {
   const item = (label, m) => ({ label, type: 'radio', checked: mode === m, click: () => setMode(m) });
   if (!tray) {
@@ -86,7 +95,7 @@ function buildTray() {
     tray.on('click', () => setMode(mode === 'hidden' ? prevMode : 'hidden'));
   }
   tray.setContextMenu(Menu.buildFromTemplate([
-    item('Auto: show while the team works (outside the lab)', 'auto'), item('Always show outside the lab', 'outside'), item('Hidden', 'hidden'),
+    item('Always show when I am in another app', 'outside'), item('Only while the team works (30 s after)', 'auto'), item('Hidden', 'hidden'),
     { type: 'separator' }, { label: 'Close the mini window', click: () => app.quit() },
   ]));
 }
@@ -106,9 +115,12 @@ ipcMain.on('mini:drag', (e, on) => {
 
 app.on('second-instance', () => { if (mode === 'hidden') setMode(prevMode); });
 app.whenReady().then(() => {
-  createWindow(); buildTray(); watchForeground();
-  setInterval(apply, 400);
-  globalShortcut.register('Control+Alt+M', () => setMode(mode === 'hidden' ? prevMode : 'hidden'));
+  loadMode(); log('started, mode =', mode, ' lab =', ORIGIN);
+  createWindow();
+  setInterval(apply, 400);   // before anything that could fail
+  try { buildTray(); } catch (e) { log('tray failed:', e && e.message); }
+  try { watchForeground(); } catch (e) { log('foreground watcher failed:', e && e.message); }
+  try { globalShortcut.register('Control+Alt+M', () => setMode(mode === 'hidden' ? prevMode : 'hidden')); } catch (e) { log('shortcut failed:', e && e.message); }
 });
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => { globalShortcut.unregisterAll(); try { if (fg) fg.kill(); } catch (e) { /* gone already */ } });
