@@ -67,3 +67,12 @@ export function createReactions() {
     },
   };
 }
+
+// ---------------------------------------------------------------- extra room above the head
+// The window is `k` times taller than the original (k >= 1). The hero must keep exactly the same size and the same distance from the bottom edge,
+// so the camera keeps its distance and its view simply grows upward: the same world height per pixel, more sky on top.
+// vh = world height the original view showed, cy = its centre, d = camera distance. Returns the new centre and the new vertical field of view (degrees).
+export function headroomView(vh, cy, d, k) {
+  const kk = Math.max(1, k || 1), vh2 = vh * kk;
+  return { cy: cy + (vh2 - vh) / 2, fov: 2 * Math.atan(vh2 / 2 / d) * 180 / Math.PI };
+}

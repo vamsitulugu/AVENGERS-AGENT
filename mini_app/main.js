@@ -15,8 +15,9 @@ process.on('uncaughtException', (e) => log('UNCAUGHT', e && e.stack || e));
 const PORT = process.env.AVENGERS_LAB_PORT || '8765';
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const SCALE = Math.min(1.5, Math.max(0.3, parseFloat(process.env.AVENGERS_MINI_SCALE) || 0.6));   // 0.6 = 40% smaller than before (set AVENGERS_MINI_SCALE=1 for the old size)
-const W = Math.round(360 * SCALE), H = Math.round(500 * SCALE), LINGER_MS = 30000;
-let locked = false, win = null, tray = null, mode = 'outside', prevMode = 'outside', labFront = false, active = false, lastActive = 0, dragTimer = null, fg = null;
+const HEAD = Math.min(1.6, Math.max(1, parseFloat(process.env.AVENGERS_MINI_HEADROOM) || 1.2));   // 1.2 = 20% taller: room above the head so breathing never clips it (the hero itself keeps the same size)
+const W = Math.round(360 * SCALE), H = Math.round(500 * HEAD * SCALE), LINGER_MS = 30000;
+let ignoring = true, dragBeat = 0, cursorTimer = null, locked = false, win = null, tray = null, mode = 'outside', prevMode = 'outside', labFront = false, active = false, lastActive = 0, dragTimer = null, fg = null;
 
 if (!app.requestSingleInstanceLock()) app.quit();   // a mini window is already running
 
@@ -36,6 +37,7 @@ function startPosition() {
   return p;
 }
 
+function setIgnore(on) { if (!win || win.isDestroyed() || ignoring === !!on) return; ignoring = !!on; win.setIgnoreMouseEvents(ignoring, { forward: true }); }
 function win0Cache() { require('electron').session.defaultSession.clearCache().catch(() => {}); }   // never show an old copy of the mini page
 function createWindow() {
   const p = startPosition();
@@ -50,13 +52,22 @@ function createWindow() {
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true);
   if (process.env.AVENGERS_MINI_CAPTURE !== '1') win.setContentProtection(true);   // keep it out of screenshots / screen recording (AVENGERS_MINI_CAPTURE=1 to allow)
-  win.setIgnoreMouseEvents(true, { forward: true });
+  win.setIgnoreMouseEvents(true, { forward: true }); ignoring = true;
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(ORIGIN + '/')) e.preventDefault(); });
   const load = () => { if (win && !win.isDestroyed()) win.loadURL(`${ORIGIN}/mini.html?t=${Date.now()}`).catch(() => setTimeout(load, 2000)); };
   win.webContents.on('did-fail-load', (e, code, desc) => { log('page failed to load:', code, desc); setTimeout(load, 2000); });
   win.webContents.on('did-finish-load', () => { win.webContents.setZoomFactor(SCALE); win.webContents.send('mini:lock', locked); log('page loaded', ORIGIN + '/mini.html', 'scale', SCALE); });   // zoom shrinks the hero and the card together
-  win.webContents.on('console-message', (e, level, msg) => { if (level >= 2) log('page', level === 3 ? 'ERROR' : 'warn', String(msg).slice(0, 300)); });
+  // Electron 35+ passes one event object (event.level is a word, event.message the text); older versions pass (event, level, message).
+  // A listener written with (...args) works on both and does not trigger the "arguments are deprecated" warning in the terminal.
+  win.webContents.on('console-message', (...a) => {
+    const ev = a[0] || {}, modern = typeof ev.message === 'string', msg = String(modern ? ev.message : a[2]), lv = modern ? ev.level : a[1];
+    const n = typeof lv === 'number' ? lv : ({ debug: 0, info: 1, warning: 2, error: 3 }[lv] ?? 1);
+    if (n >= 2) log('page', n === 3 ? 'ERROR' : 'warn', msg.slice(0, 300));
+    else if (msg.startsWith('[mini]')) log('page', msg.slice(0, 300));   // progress lines from the page, so the log shows what it is waiting for
+  });
+  win.webContents.on('render-process-gone', (e, d) => { log('page process gone:', d && d.reason); setTimeout(load, 1000); });
+  win.webContents.on('unresponsive', () => { log('page unresponsive: reloading'); load(); });
   load();
 }
 
@@ -69,7 +80,7 @@ function wanted() {
 function apply() {
   if (!win || win.isDestroyed()) return;
   const want = wanted();
-  if (want && !win.isVisible()) { win.showInactive(); log('shown (front window is not the lab)'); }
+  if (want && !win.isVisible()) { win.showInactive(); try { win.webContents.invalidate(); win.webContents.send('mini:shown'); } catch (e) { /* ignore */ } log('shown (front window is not the lab)'); }
   else if (!want && win.isVisible()) { win.hide(); log('hidden: mode=' + mode + ' labFront=' + labFront + ' active=' + active); }
 }
 
@@ -108,37 +119,60 @@ function buildTray() {
 }
 
 const fromOurPage = (e) => !!e.senderFrame && e.senderFrame.url.startsWith(ORIGIN + '/');
-ipcMain.on('mini:ignore', (e, on) => { if (fromOurPage(e) && win && !win.isDestroyed()) win.setIgnoreMouseEvents(!!on, { forward: true }); });
+ipcMain.on('mini:ignore', (e, on) => { if (fromOurPage(e) && !dragTimer) setIgnore(on); });
 ipcMain.on('mini:active', (e, on) => { if (!fromOurPage(e)) return; active = !!on; if (on) lastActive = Date.now(); });
 ipcMain.on('mini:close', (e) => { log('close clicked, from our page =', fromOurPage(e)); if (fromOurPage(e)) { log('closed from the X button'); app.quit(); } });
 ipcMain.on('mini:offline', (e) => { if (fromOurPage(e)) app.quit(); });
 ipcMain.on('mini:menu', (e) => {   // right-click on the hero or the card: native menu, so it works even though this window never takes focus
   if (!fromOurPage(e) || !win || win.isDestroyed()) return;
-  win.setIgnoreMouseEvents(false);
+  setIgnore(false);
   Menu.buildFromTemplate([
     { label: 'Slide (move anywhere)', type: 'radio', checked: !locked, click: () => setLocked(false) },
     { label: 'Fixed (lock here)', type: 'radio', checked: locked, click: () => setLocked(true) },
     { type: 'separator' },
     { label: 'Close the mini window', click: () => { log('closed from the menu'); app.quit(); } },
-  ]).popup({ window: win });
+  ]).popup({ window: win, callback: () => { ignoring = false; } });   // after the menu closes the page decides again within 40 ms
 });
+function endDrag() {
+  if (!dragTimer) return;
+  clearInterval(dragTimer); dragTimer = null;
+  if (win && !win.isDestroyed()) { const [x, y] = win.getPosition(); try { fs.writeFileSync(posFile(), JSON.stringify({ x, y, w: W, h: H })); } catch (err) { /* not important */ } }
+  log('drag end');
+}
+ipcMain.on('mini:dragbeat', (e) => { if (fromOurPage(e)) dragBeat = Date.now(); });   // the page says "still dragging" every 200 ms; no beat for 1.5 s = the mouse-up was lost, so stop
 ipcMain.on('mini:drag', (e, on) => {
   if (!fromOurPage(e) || !win || win.isDestroyed()) return;
-  log('drag', on ? 'start' : 'end', 'locked =', locked);
-  if (locked && on) return;
-  clearInterval(dragTimer); dragTimer = null;
-  if (!on) { const [x, y] = win.getPosition(); try { fs.writeFileSync(posFile(), JSON.stringify({ x, y, w: W, h: H })); } catch (err) { /* not important */ } return; }
-  const c0 = screen.getCursorScreenPoint(), [x0, y0] = win.getPosition();
-  dragTimer = setInterval(() => { const c = screen.getCursorScreenPoint(); win.setBounds({ x: x0 + c.x - c0.x, y: y0 + c.y - c0.y, width: W, height: H }); }, 16);   // setBounds, not setPosition: keeps the size fixed on scaled screens
+  if (!on) { endDrag(); return; }
+  if (locked) { log('drag ignored: locked'); return; }
+  endDrag(); setIgnore(false); dragBeat = Date.now();
+  const c0 = screen.getCursorScreenPoint(), [x0, y0] = win.getPosition(); log('drag start');
+  dragTimer = setInterval(() => {
+    if (!win || win.isDestroyed() || Date.now() - dragBeat > 1500) { endDrag(); return; }
+    const c = screen.getCursorScreenPoint(); win.setBounds({ x: x0 + c.x - c0.x, y: y0 + c.y - c0.y, width: W, height: H });   // setBounds, not setPosition: keeps the size fixed on scaled screens
+  }, 16);
 });
+
+// Hover detection does not depend on Windows forwarding mouse-moves to a click-through window (that is what made dragging fail now and then):
+// every 40 ms the shell reads the cursor itself and tells the page where it is inside the window; the page answers whether it is over the hero or the card.
+function watchCursor() {
+  let wasIn = false;
+  cursorTimer = setInterval(() => {
+    if (!win || win.isDestroyed() || !win.isVisible() || dragTimer) return;
+    const c = screen.getCursorScreenPoint(), b = win.getBounds(), inside = c.x >= b.x && c.x < b.x + b.width && c.y >= b.y && c.y < b.y + b.height;
+    if (inside) win.webContents.send('mini:cursor', { x: (c.x - b.x) / SCALE, y: (c.y - b.y) / SCALE });   // page pixels = window pixels / zoom
+    else if (wasIn) setIgnore(true);
+    wasIn = inside;
+  }, 40);
+}
 
 app.whenReady().then(() => {
   loadMode(); locked = false; log('started, mode =', mode, 'locked =', locked, ' lab =', ORIGIN);   // always starts in Slide mode: a saved "Fixed" made dragging look broken
   try { win0Cache(); } catch (e) { /* ignore */ }
   createWindow();
   setInterval(apply, 400);   // before anything that could fail
+  watchCursor();
   try { buildTray(); } catch (e) { log('tray failed:', e && e.message); }
   try { watchForeground(); } catch (e) { log('foreground watcher failed:', e && e.message); }
 });
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { try { if (fg) fg.kill(); } catch (e) { /* gone already */ } });
+app.on('will-quit', () => { try { clearInterval(cursorTimer); clearInterval(dragTimer); } catch (e) { /* ignore */ } try { if (fg) fg.kill(); } catch (e) { /* gone already */ } });

@@ -7,7 +7,7 @@ import { createAnimator } from './anim.js?v=4';
 import { createPerformer } from './performer.js?v=2';
 import { PERSONA, analyse } from './emotion.js';
 import { AGENT_META, IDS, stationView } from './livestate.js';
-import { MAX_KEEP, currentAsk, progressOf, nextLikely, toDispose, createReactions } from './minilogic.js?v=1';
+import { MAX_KEEP, headroomView, currentAsk, progressOf, nextLikely, toDispose, createReactions } from './minilogic.js?v=2';
 // AVENGERS MINI (page): ONE hero, upper body only, on a transparent canvas. It is shown by the little desktop shell in mini_app/ (Electron) as a
 // floating window above every app. It reads the same /api/state and /api/panel as the lab, so it always shows the hero who is working, acts out
 // what that hero says (mood, head, hands) and shows the live step. Same character code as the lab (anim.js arms, performer.js head and face).
@@ -15,6 +15,7 @@ const $ = (id) => document.getElementById(id);
 const api = window.miniApi || { ignoreMouse() {}, drag() {}, activity() {}, close() {}, offline() {}, menu() {}, onLock() {} };
 const post = (name, body) => fetch('/api/do/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).catch(() => {});
 const labelToId = Object.fromEntries(IDS.map((i) => [AGENT_META[i].label, i]));
+const BASE_FOV = 24, BASE_PAGE_H = 500;   // the original window was 500 page pixels tall; the window is now taller (extra room above the head) and the hero keeps his size
 const FRAME = { hulk: 1.32, ironman: 1.05 };   // how much of the body fits the window (wide heroes need more room)
 
 // ---------------------------------------------------------------- scene
@@ -22,7 +23,7 @@ const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.max(1, Math.min(devicePixelRatio, 1.5))); renderer.setSize(innerWidth, innerHeight, false); renderer.setClearColor(0x000000, 0);
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.1; renderer.outputColorSpace = THREE.SRGBColorSpace;
-const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, innerWidth / innerHeight, 0.05, 200), env = makeEnv(renderer);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(BASE_FOV, innerWidth / innerHeight, 0.05, 200), env = makeEnv(renderer);
 const hemi = new THREE.HemisphereLight(0xcfeeff, 0x1a2128, 0.9), key = new THREE.DirectionalLight(0xffffff, 2.2), rim = new THREE.DirectionalLight(0x2fd6ff, 1.6);
 scene.add(hemi, key, rim, key.target, rim.target);
 const loader = new GLTFLoader().register((p) => new SpecGlossPlugin(p)).setMeshoptDecoder(MeshoptDecoder).setDRACOLoader(new DRACOLoader().setDecoderPath('vendor/draco/'));
@@ -30,8 +31,10 @@ let TUNING = {}, files = [];
 const heroes = new Map();   // id -> hero (at most two stay in memory)
 let cur = null, loading = null, preloading = null, prevId = null, wantId = 'ironman'; const failedAt = {};   // a hero that could not load is retried after 15 s, not every frame
 
+async function loadFiles() { try { const j = await (await fetch('/avatars/index.json', { cache: 'no-store' })).json(); files = j.files || []; } catch (e) { /* try again at the next load */ } }
 async function loadHero(id) {
-  const cfg = CONFIG[id], f = files.find((x) => cfg.match.test(x)); if (!f) throw new Error('no .glb for ' + id);
+  const cfg = CONFIG[id]; if (!files.length) await loadFiles();   // the list was empty at start (lab still warming up): ask again instead of failing forever
+  const f = files.find((x) => cfg.match.test(x)); if (!f) throw new Error('no .glb for ' + id);
   const gltf = await loader.loadAsync('/avatars/' + encodeURIComponent(f)), root = gltf.scene, holder = new THREE.Group(), pivot = new THREE.Group();
   if (cfg.hide) { const dead = []; root.traverse((o) => { if (cfg.hide.test(o.name) || (o.material && cfg.hide.test([].concat(o.material).map((m) => m.name).join()))) dead.push(o); }); dead.forEach((o) => o.parent && o.parent.remove(o)); }
   prepare(root, env, {}); normalise(holder, root, cfg.height); pivot.add(root); holder.add(pivot); holder.updateWorldMatrix(true, true);
@@ -53,8 +56,9 @@ function dispose(h) {
 function show(h) {
   for (const o of heroes.values()) o.holder.visible = o === h;
   if (cur && cur.id !== h.id) prevId = cur.id;
-  cur = h; const F = FRAME[h.id] || 1.1, vh = 0.56 * h.H * F, cy = 0.735 * h.H - 0.02 * h.H * F, d = vh / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-  camera.position.set(0, cy, d); camera.lookAt(0, cy, 0);
+  cur = h; const F = FRAME[h.id] || 1.1, vh = 0.56 * h.H * F, cy0 = 0.735 * h.H - 0.02 * h.H * F, d = vh / 2 / Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2)), cy = cy0;
+  const hv = headroomView(vh, cy0, d, innerHeight / BASE_PAGE_H); camera.fov = hv.fov; camera.updateProjectionMatrix();   // same hero size and same bottom edge, only more room on top
+  camera.position.set(0, hv.cy, d); camera.lookAt(0, hv.cy, 0);
   key.position.set(h.H * 0.7, h.H * 1.2, h.H * 1.4); key.target.position.set(0, cy, 0); rim.position.set(-h.H * 0.8, h.H * 0.9, -h.H * 0.9); rim.target.position.set(0, cy, 0);
   const c = '#' + new THREE.Color(AGENT_META[h.id].color).getHexString(); document.documentElement.style.setProperty('--c', c); $('name').textContent = AGENT_META[h.id].name;
 }
@@ -67,10 +71,10 @@ async function switchTo(id) {
   const have = heroes.get(id);
   if (have) { show(have); trim(id); return; }
   if (preloading === id) { $('load').textContent = 'LOADING ' + AGENT_META[id].name + '…'; $('load').classList.remove('hide'); return; }   // already on its way: pickHero asks again in 0.5 s
-  loading = id; $('load').textContent = 'LOADING ' + AGENT_META[id].name + '…'; $('load').classList.remove('hide');
+  loading = id; $('load').textContent = 'LOADING ' + AGENT_META[id].name + '…'; $('load').classList.remove('hide'); console.info('[mini] loading', id);
   try {
     const h = await loadHero(id);
-    show(h); trim(id);
+    show(h); trim(id); console.info('[mini] showing', id, 'window', innerWidth + 'x' + innerHeight);
   } catch (e) { console.error('[mini] could not load', id, e); failedAt[id] = performance.now(); $('load').textContent = 'COULD NOT LOAD ' + AGENT_META[id].name; setTimeout(() => $('load').classList.add('hide'), 4000); loading = null; return; }
   $('load').classList.add('hide'); loading = null;
 }
@@ -148,7 +152,7 @@ $('yes').onclick = () => answer(true); $('no').onclick = () => answer(false);
 // click-through: the window passes every click to the app underneath, except over the hero's body (not the empty background) and the card
 let over = false, dragging = false, locked = false;   // locked = "Fixed" chosen in the right-click menu (the menu itself is native, made by mini_app/main.js)
 if (api.onLock) api.onLock((v) => { locked = !!v; document.body.classList.toggle('locked', locked); if (locked && dragging) { dragging = false; api.drag(false); } });
-addEventListener('contextmenu', (e) => { e.preventDefault(); if (over || (e.target.closest && e.target.closest('.ui'))) { dragging = false; if (api.menu) api.menu(); } });
+addEventListener('contextmenu', (e) => { e.preventDefault(); if (over || (e.target.closest && e.target.closest('.ui'))) { endDrag(); if (api.menu) api.menu(); } });
 function interactiveAt(x, y) {
   const el = document.elementFromPoint(x, y); if (el && el.closest && el.closest('.ui') && el.id !== 'load') return true;
   try {
@@ -156,16 +160,40 @@ function interactiveAt(x, y) {
     gl.readPixels(Math.round((x / innerWidth) * c.width), Math.round(c.height - (y / innerHeight) * c.height), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return px[3] > 24;
   } catch (e) { return false; }
 }
-addEventListener('mousemove', (e) => { if (dragging) return; const on = interactiveAt(e.clientX, e.clientY); if (on !== over) { over = on; api.ignoreMouse(!on); } });
-document.addEventListener('mouseleave', () => { if (!dragging && over) { over = false; api.ignoreMouse(true); } });
-addEventListener('mousedown', (e) => { if (!locked && e.button === 0 && over && !(e.target.closest && e.target.closest('button'))) { dragging = true; api.drag(true); } });
-addEventListener('mouseup', () => { if (dragging) { dragging = false; api.drag(false); } });
-addEventListener('blur', () => { if (dragging) { dragging = false; api.drag(false); } });
+function hover(x, y) { if (dragging) return; const on = interactiveAt(x, y); over = on; api.ignoreMouse(!on); }   // the shell remembers the state, so asking again is free
+if (api.onCursor) api.onCursor((p) => { if (p) hover(p.x, p.y); });   // the shell reads the cursor every 40 ms: works even when Windows does not forward mouse-moves
+addEventListener('mousemove', (e) => hover(e.clientX, e.clientY));
+document.addEventListener('mouseleave', () => { if (!dragging) { over = false; api.ignoreMouse(true); } });
+let beat = null;
+function endDrag() { if (!dragging) return; dragging = false; clearInterval(beat); beat = null; api.drag(false); }
+addEventListener('pointerdown', (e) => {
+  if (locked || e.button !== 0 || dragging || (e.target.closest && e.target.closest('button'))) return;
+  if (!over && !interactiveAt(e.clientX, e.clientY)) return;   // the empty background is not grabbable
+  dragging = true; over = true; try { document.documentElement.setPointerCapture(e.pointerId); } catch (err) { /* the shell's heartbeat still ends the drag */ }
+  api.drag(true); clearInterval(beat); beat = setInterval(() => api.dragBeat && api.dragBeat(), 200);
+});
+addEventListener('pointermove', (e) => { if (dragging && e.buttons === 0) endDrag(); });   // the button was released somewhere we did not see
+addEventListener('pointerup', endDrag); addEventListener('pointercancel', endDrag); addEventListener('lostpointercapture', endDrag);
+addEventListener('blur', endDrag); addEventListener('mouseup', endDrag);
+if (api.onShown) api.onShown(() => { try { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.render(scene, camera); } catch (e) { /* next frame */ } });   // a hidden transparent window can come back blank: repaint it
+
+// A lost graphics context or a hero that never appears: reload the page (at most 4 times a minute) instead of leaving an empty window.
+const reloadPage = (why) => { try { const now = Date.now(), t = JSON.parse(sessionStorage.getItem('mini-reloads') || '[]').filter((x) => now - x < 60000); if (t.length >= 4) return; t.push(now); sessionStorage.setItem('mini-reloads', JSON.stringify(t)); } catch (e) { /* storage off: reload anyway */ } console.warn('[mini] reloading:', why); location.reload(); };
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); setTimeout(() => reloadPage('graphics context lost'), 500); });
+let noHeroSince = 0;
+setInterval(() => { if (cur || !gotState || !gotPanel) { noHeroSince = 0; return; } if (!noHeroSince) noHeroSince = performance.now(); else if (performance.now() - noHeroSince > 20000 && !loading) { noHeroSince = 0; reloadPage('no hero after 20 s'); } }, 2000);
 
 // ---------------------------------------------------------------- loop
+let seenState = false, seenPanel = false;
 function pickHero() {   // who should be on screen: runs even while the window is hidden, so the hero is already loaded when it appears
   const want = (labelToId[state.active]) || (performance.now() - say.at < 60000 && labelToId[say.who]) || labelToId[panel.forced] || wantId; if (want !== wantId) wantId = want;
-  if (gotState && gotPanel && (!cur || (wantId !== cur.id && !loading))) switchTo(wantId);   // not before the first answer: no wasted load of the wrong hero
+  if (gotState && !seenState) { seenState = true; console.info('[mini] first state from the lab after', Math.round(performance.now()), 'ms'); }
+  if (gotPanel && !seenPanel) { seenPanel = true; console.info('[mini] first panel from the lab after', Math.round(performance.now()), 'ms'); }
+  // Normally wait for the lab's first answer (no wasted load of the wrong hero). But a lab that is still warming up its voice models answers slowly:
+  // after 4 s load the default hero anyway, and say what we are waiting for instead of showing an empty window.
+  const ready = (gotState && gotPanel) || performance.now() > 4000;
+  if (!cur && !loading && !ready) { $('load').textContent = 'WAITING FOR THE LAB…'; $('load').classList.remove('hide'); }
+  if (ready && (!cur || (wantId !== cur.id && !loading))) switchTo(wantId);
 }
 setInterval(pickHero, 500);
 // While nothing is happening on screen, load the hero who is most likely to speak next (the one already picked, the one you pinned, the previous one,
@@ -199,6 +227,6 @@ setInterval(() => { api.activity(!!(panel.busy || panel.speaking)); if (performa
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 (async () => {
   try { TUNING = await (await fetch('avatar_tuning.json', { cache: 'no-store' })).json(); } catch (e) { TUNING = {}; }
-  try { files = (await (await fetch('/avatars/index.json', { cache: 'no-store' })).json()).files || []; } catch (e) { files = []; }
+  await loadFiles();
   pollState(); pollPanel(); renderer.setAnimationLoop(tick);
 })();

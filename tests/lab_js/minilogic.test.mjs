@@ -1,5 +1,5 @@
 // node tests/lab_js/minilogic.test.mjs - the mini hero's approval card, plan progress, preload choice and reactions (no THREE, no DOM)
-import { currentAsk, progressOf, nextLikely, toDispose, createReactions, MAX_KEEP } from '../../lab/js/minilogic.js';
+import { headroomView, currentAsk, progressOf, nextLikely, toDispose, createReactions, MAX_KEEP } from '../../lab/js/minilogic.js';
 import { analyse } from '../../lab/js/emotion.js';
 import { AGENT_META, IDS } from '../../lab/js/livestate.js';
 let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log('FAIL', m); } else console.log('ok  ', m); };
@@ -67,5 +67,16 @@ for (const id of ['ironman', 'captain', 'hulk', 'blackwidow', 'spiderman']) {
   const good = analyse('All done, finished.', id), bad = analyse('Sorry, that failed.', id);
   ok(good.mood === 'success' && good.sentences[0].smile > 0.5, id + ': success look (' + good.mood + ')');
   ok(bad.mood === 'error' && bad.sentences[0].smile < 0, id + ': error look (' + bad.mood + ')');
+}
+// ---- extra room above the head: same hero size, same bottom edge, only more sky on top
+{
+  const vh = 0.588, cy = 0.9, d = 1.4, base = 2 * Math.atan(vh / 2 / d) * 180 / Math.PI;
+  const one = headroomView(vh, cy, d, 1); ok(Math.abs(one.cy - cy) < 1e-9 && Math.abs(one.fov - base) < 1e-9, 'headroom 1.0 changes nothing');
+  const k = 1.2, v = headroomView(vh, cy, d, k), top0 = cy + vh / 2, bottom0 = cy - vh / 2;
+  const bottom1 = v.cy - Math.tan(v.fov * Math.PI / 360) * d, top1 = v.cy + Math.tan(v.fov * Math.PI / 360) * d;
+  ok(Math.abs(bottom1 - bottom0) < 1e-9, 'headroom: the bottom edge stays where it was');
+  ok(Math.abs((top1 - bottom1) - vh * k) < 1e-9 && top1 > top0, 'headroom: the view grows upward by the same factor as the window');
+  ok(Math.abs((top1 - bottom1) / k - vh) < 1e-9, 'headroom: world units per pixel are unchanged, so the hero keeps his size');
+  ok(headroomView(vh, cy, d, 0.5).fov === one.fov, 'headroom: a window smaller than the original never shrinks the view');
 }
 console.log(fails ? fails + ' FAILED' : 'all passed'); process.exit(fails ? 1 : 0);
