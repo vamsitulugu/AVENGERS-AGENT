@@ -26,6 +26,7 @@ import urllib.parse
 from email.message import EmailMessage
 
 COUNTRY = os.environ.get("AVENGERS_COUNTRY_CODE", "91")
+ME_WORDS = {"me", "myself", "my self", "self", "my number", "my own number", "my chat", "you"}
 
 
 # ------------------------------------------------------------------ pure helpers (unit-tested)
@@ -96,7 +97,7 @@ def _startfile(target):
     os.startfile(target)   # Windows only
 
 
-def make_tools(core, opener=None, smtp_factory=None, press_enter=None, foreground=None, wait=None):
+def make_tools(core, opener=None, smtp_factory=None, press_enter=None, foreground=None, wait=None, check_left=None):
     """Everything that touches the outside world is injectable, so the tests send nothing."""
     def _book_path():
         return core.DATA_DIR / "contacts.json"
@@ -150,6 +151,12 @@ def make_tools(core, opener=None, smtp_factory=None, press_enter=None, foregroun
     def _resolve(to, field):
         """-> (display name, value) or raises ValueError with a sentence to say."""
         t = str(to or "").strip()
+        if field == "phone" and t.lower() in ME_WORDS:
+            _k, entry = find_contact(_load(), "me")
+            mine = (entry or {}).get("phone") or normalize_phone(os.environ.get("AVENGERS_MY_NUMBER", ""))
+            if not mine:
+                raise ValueError("I do not know your own number yet. Say: add contact me <your number>.")
+            return "you", mine
         if field == "phone":
             direct = normalize_phone(t) if re.search(r"\d{8,}", t) else ""
             if direct:
@@ -175,20 +182,36 @@ def make_tools(core, opener=None, smtp_factory=None, press_enter=None, foregroun
         if not core.confirm(preview("whatsapp", f"{name} ({phone})" if name != phone else phone, msg)):
             return "DENIED: you did not approve, so nothing was sent."
         try:
-            (opener or _startfile)(whatsapp_url(phone, msg))
-        except Exception:
-            try:
+            if opener:
+                opener(whatsapp_url(phone, msg))
+            elif os.environ.get("AVENGERS_WA_DESKTOP") == "1":
+                _startfile(whatsapp_url(phone, msg))
+            else:   # straight into your logged-in WhatsApp Web chat with the text typed in
                 import webbrowser
-                webbrowser.open(whatsapp_web_url(phone, msg))
-            except Exception as e:
-                return f"ERROR: could not open WhatsApp ({type(e).__name__})."
-        if os.environ.get("AVENGERS_WA_AUTOSEND") == "1":
-            (wait or time.sleep)(7)   # the chat needs a few seconds to open
-            title = (foreground or _foreground_title)()
-            if "whatsapp" in title.lower():
+                webbrowser.open(f"https://web.whatsapp.com/send?phone={phone}&text={urllib.parse.quote(msg)}")
+        except Exception as e:
+            return f"ERROR: could not open WhatsApp ({type(e).__name__})."
+        if os.environ.get("AVENGERS_WA_AUTOSEND", "1") != "0":
+            sleep = wait or time.sleep
+            for _ in range(20):   # the browser tab needs a moment
+                sleep(1)
+                if "whatsapp" in (foreground or _foreground_title)().lower():
+                    break
+            else:
+                return f"WhatsApp is open for {name} with your message typed in, but I did not press Enter because WhatsApp was not in front. Press Enter to send."
+            sleep(5)   # the chat itself needs a few seconds to load and put the cursor in the message box
+            for attempt in range(2):
+                if "whatsapp" not in (foreground or _foreground_title)().lower():
+                    return f"WhatsApp is open for {name} with your message typed in, but I did not press Enter because WhatsApp was not in front. Press Enter to send."
                 (press_enter or _enter)()
-                return f"Sent your WhatsApp message to {name}."
-            return f"WhatsApp is open for {name} with your message typed in, but I did not press Enter because WhatsApp was not in front. Press Enter to send."
+                sleep(2)
+                left = (check_left or _message_still_typed)(msg)
+                if left is False:
+                    return f"Sent your WhatsApp message to {name} (checked: the message box is empty again)."
+                if left is None:
+                    return f"Sent your WhatsApp message to {name} (I pressed Enter; I could not check the box, so look at the chat to be sure)."
+                sleep(3)   # still in the box: the chat was not ready, try once more
+            return f"NOT CONFIRMED: the message is still in the WhatsApp box for {name}. Press Enter yourself."
         return f"WhatsApp is open for {name} with your message typed in. Press Enter to send it."
 
     def email_send(to: str, body: str, subject: str = "") -> str:
@@ -225,9 +248,26 @@ def make_tools(core, opener=None, smtp_factory=None, press_enter=None, foregroun
 
 
 def _enter():
-    import subprocess
-    subprocess.run(["powershell", "-NoProfile", "-Command",
-                    "(New-Object -ComObject WScript.Shell).SendKeys('{ENTER}')"], timeout=10)
+    import ctypes
+    u = ctypes.windll.user32
+    u.keybd_event(0x0D, 0, 0, 0)
+    time.sleep(0.05)
+    u.keybd_event(0x0D, 0, 2, 0)
+
+
+def _message_still_typed(msg):
+    """True = the text is still in the message box (not sent), False = box no longer holds it, None = cannot tell."""
+    try:
+        import ctypes
+        from team import screen_mind
+        hwnd = ctypes.windll.user32.GetForegroundWindow()
+        groups = screen_mind.uia_groups(hwnd, seconds=2.5)
+        boxes = groups.get("Fields", [])
+        if not groups:
+            return None
+        return any(msg.strip().lower() == str(b).strip().lower() for b in boxes)
+    except Exception:
+        return None
 
 
 S = {"type": "string"}
@@ -261,6 +301,35 @@ _WA_TE = re.compile(rf"^{_NAME}\s+ki\s+(?:whats ?app\s+(?:lo\s+)?)?(.+?)\s+ani\s
 _MAIL = re.compile(rf"^(?:send\s+(?:an?\s+)?)?e-?mail\s+(?:to\s+)?([\w.+-]+@[\w.-]+\.\w+|[A-Za-z][A-Za-z .'-]{{0,30}}?)(?:\s+(?:with\s+)?subject\s+(.+?))?\s*(?:,|:|saying|that says|say|message|body)\s*(.+)$", re.I)
 
 
+_NUM_ANY = re.compile(r"\+?\d[\d \-]{8,15}\d")
+_WA_FREE = [
+    re.compile(r"^(?:in|on|via|using)\s+(?:my\s+)?whats ?app\s*,?\s*(?:please\s+)?(?:send|text|message)\s+(?:a\s+|an\s+)?(.+?)(?:\s+(?:message|text))?(?:\s+(?:to|for)\s+(.+))?$", re.I),
+    re.compile(r"^(?:send|text)\s+(?:a\s+|an\s+)?(.+?)(?:\s+(?:message|text))?\s+(?:to|for)\s+(.+?)\s+(?:in|on|via|through|using)\s+(?:my\s+)?whats ?app$", re.I),
+    re.compile(r"^(?:send|text)\s+(?:a\s+|an\s+)?(.+?)(?:\s+(?:message|text))?\s+(?:in|on|via|through|using)\s+(?:my\s+)?whats ?app(?:\s+(?:to|for)\s+(.+))?$", re.I),
+    re.compile(r"^whats ?app\s+(?:message\s+)?(?:to\s+)?(me|myself)\s*,?\s+(.+)$", re.I),
+]
+
+
+def wa_free(t):
+    """Free phrasing -> (target, message) or None. target = a phone number, a contact name, or 'me'."""
+    for i, rx in enumerate(_WA_FREE):
+        m = rx.match(t)
+        if not m:
+            continue
+        msg, tgt = (m.group(2), m.group(1)) if i == 3 else (m.group(1), m.group(2) if m.lastindex and m.lastindex >= 2 else "")
+        msg = (msg or "").strip(" \"'")
+        tgt = re.sub(r"\(\s*you\s*\)|\bchat\b|\bnumber\b|\bcontact\b|'s\b", " ", tgt or "", flags=re.I)
+        tgt = re.sub(r"\s+", " ", tgt).strip(" ,.")
+        num = _NUM_ANY.search(tgt)
+        if num:
+            tgt = num.group(0).strip()
+        elif tgt.lower() in ME_WORDS or not tgt:
+            tgt = "me"
+        if msg:
+            return tgt, msg
+    return None
+
+
 def message_fast(text):
     t = text.strip().rstrip(".!")
     m = _ADD.match(t)
@@ -281,6 +350,9 @@ def message_fast(text):
         m = rx.match(t)
         if m and m.group(2).strip():
             return ("CAPTAIN", "whatsapp_send", {"to": m.group(1).strip(), "message": m.group(2).strip()})
+    wf = wa_free(t)
+    if wf:
+        return ("CAPTAIN", "whatsapp_send", {"to": wf[0], "message": wf[1]})
     m = _MAIL.match(t)
     if m:
         args = {"to": m.group(1).strip(), "body": m.group(3).strip()}

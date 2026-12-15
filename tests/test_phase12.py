@@ -135,6 +135,8 @@ class TestMessaging(Base):
         self.assertIn("Removed", self.rem("ammaa")); self.assertIn("No contacts", self.lst())
 
     def test_whatsapp_needs_approval(self):
+        import os
+        os.environ["AVENGERS_WA_AUTOSEND"] = "0"; self.addCleanup(os.environ.pop, "AVENGERS_WA_AUTOSEND", None)
         self.add("amma", "9876543210")
         self.answer = False
         self.assertTrue(self.wa("amma", "hi").startswith("DENIED")); self.assertEqual(self.opened, [])

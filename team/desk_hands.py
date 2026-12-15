@@ -358,28 +358,60 @@ def post_close(hwnd):
     ctypes.windll.user32.PostMessageW(int(hwnd), 0x0010, 0, 0)
 
 
-def close_tab(hwnd):
-    """Close only the current tab of one browser window (Ctrl+W), but ONLY after Windows confirms that window really has focus.
-    If focus cannot be taken, nothing is pressed (the key would go to another window, like the AVENGERS app)."""
+def _tab_close_button(hwnd, key):
+    """The little X of the browser tab whose name contains `key`, found with UI Automation (no focus or mouse needed). None if not found."""
+    from pywinauto import Desktop
+    win = Desktop(backend="uia").window(handle=int(hwnd))
+    for tab in win.descendants(control_type="TabItem"):
+        name = ""
+        try:
+            name = (tab.window_text() or tab.element_info.name or "").lower()
+        except Exception:
+            continue
+        if key and key in name:
+            for b in tab.descendants(control_type="Button"):
+                try:
+                    if "close" in (b.window_text() or b.element_info.name or "").lower():
+                        return b
+                except Exception:
+                    continue
+    return None
+
+
+def close_tab(hwnd, key=""):
+    """Close ONE browser tab. Method 1: press the tab's own X through UI Automation (works without focus).
+    Method 2: Ctrl+W, but only after Windows confirms that window has focus (otherwise nothing is pressed).
+    Raises OSError with what was tried when neither worked."""
     import ctypes
-    import pyautogui
-    u32 = ctypes.windll.user32
     hwnd = int(hwnd)
+    tried = []
+    try:
+        btn = _tab_close_button(hwnd, str(key).lower())
+        if btn is not None:
+            btn.invoke()
+            return "tab button"
+        tried.append("no tab button found")
+    except Exception as e:
+        tried.append(f"tab button: {type(e).__name__}")
+    u32 = ctypes.windll.user32
     u32.ShowWindow(hwnd, 9)
     for attempt in range(4):
-        if attempt:                       # Windows blocks focus changes; a tap of Alt lets SetForegroundWindow through
-            u32.keybd_event(0x12, 0, 0, 0)
+        if attempt:
+            u32.keybd_event(0x12, 0, 0, 0)       # tap Alt so Windows allows the focus change
             u32.keybd_event(0x12, 0, 2, 0)
         u32.SetForegroundWindow(hwnd)
         time.sleep(0.35)
         if u32.GetForegroundWindow() == hwnd:
             break
     else:
-        raise OSError("I could not bring that browser window to the front, so I pressed nothing")
-    time.sleep(0.15)
+        raise OSError("I could not close the tab (" + "; ".join(tried) + "; and could not bring the browser to the front), so I pressed nothing")
+    time.sleep(0.2)
     if u32.GetForegroundWindow() != hwnd:
         raise OSError("the browser lost focus, so I pressed nothing")
-    pyautogui.hotkey("ctrl", "w")
+    for vk, up in ((0x11, 0), (0x57, 0), (0x57, 2), (0x11, 2)):     # Ctrl down, W down, W up, Ctrl up
+        u32.keybd_event(vk, 0, up, 0)
+        time.sleep(0.05)
+    return "Ctrl+W"
 
 
 def send_to_recycle_bin(path):
@@ -553,7 +585,7 @@ def make_tools(core, roots_fn=None, trasher=None, opener=None, windows_fn=None, 
             return "DENIED by user."
         try:
             for w in cand:
-                (tab_closer or close_tab)(w["hwnd"]) if as_tab else closer(w["hwnd"])
+                (tab_closer or close_tab)(w["hwnd"], site_key(name).split(".")[0]) if as_tab else closer(w["hwnd"])
         except OSError as e:
             return f"ERROR: nothing was closed: {e}."
         left = []

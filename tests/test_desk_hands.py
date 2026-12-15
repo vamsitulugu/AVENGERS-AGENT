@@ -171,7 +171,7 @@ class TestClose(DeskBase):
     def test_folder_window_and_tab(self):
         self.windows[:] = [{"hwnd": 10, "title": "Downloads - File Explorer", "proc": "explorer"},
                            {"hwnd": 11, "title": "YouTube - Google Chrome", "proc": "chrome"}]
-        *_, close_t, _s = self.tools(tab_closer=lambda h: self.windows[:] and [self.windows.pop(i) for i, w in enumerate(list(self.windows)) if w["hwnd"] == h])
+        *_, close_t, _s = self.tools(tab_closer=lambda h, k="": self.windows[:] and [self.windows.pop(i) for i, w in enumerate(list(self.windows)) if w["hwnd"] == h])
         self.assertTrue(close_t("downloads", "folder").startswith("Closed"))
         self.assertTrue(close_t("youtube", "website").startswith("Closed"))
 
@@ -179,7 +179,7 @@ class TestClose(DeskBase):
 class TestTabFocus(DeskBase):
     def test_no_focus_means_no_keypress(self):
         self.windows[:] = [{"hwnd": 11, "title": "GitHub - Google Chrome", "proc": "chrome"}]
-        def refuse(h):
+        def refuse(h, k=""):
             raise OSError("I could not bring that browser window to the front, so I pressed nothing")
         *_, close_t, _s = self.tools(tab_closer=refuse)
         r = close_t("github", "website")
@@ -232,6 +232,35 @@ class TestScreenMind(unittest.TestCase):
         self.assertEqual(sm.mind_fast("read this window")[1], "window_read")
         self.assertIsNone(sm.mind_fast("open notepad"))
         self.assertIsNone(sm.mind_fast("look at my screen"))      # whole-screen phrases keep the old screen_look rule
+
+
+class TestWhatsAppPhrases(unittest.TestCase):
+    def test_phrases_from_the_real_session(self):
+        from team import messaging as ms
+        f = lambda t: ms.message_fast(t)
+        self.assertEqual(f("In my WhatsApp send hi."), ("CAPTAIN", "whatsapp_send", {"to": "me", "message": "hi"}))
+        self.assertEqual(f("send hi message in whatsapp for 7077745442(You) chat.")[2], {"to": "7077745442", "message": "hi"})
+        self.assertEqual(f("send hi to amma on whatsapp")[2], {"to": "amma", "message": "hi"})
+        self.assertEqual(f("send a hi message to 9876543210 in whatsapp")[2], {"to": "9876543210", "message": "hi"})
+        self.assertEqual(f("whatsapp me buy milk")[2], {"to": "me", "message": "buy milk"})
+        self.assertIsNone(f("open whatsapp"))
+
+    def test_send_flow_checks_the_box(self):
+        from team import messaging as ms
+        asked, pressed, opened = [], [], []
+        core.CONFIRM_HOOK = lambda m: (asked.append(m), True)[1]
+        for left, word in ((False, "checked"), (None, "could not check")):
+            wa = ms.make_tools(core, opener=opened.append, press_enter=lambda: pressed.append(1), foreground=lambda: "(5) WhatsApp - Google Chrome",
+                               wait=lambda s: None, check_left=lambda m, left=left: left)[3]
+            import os
+            os.environ["AVENGERS_MY_NUMBER"] = "7077745442"
+            self.addCleanup(os.environ.pop, "AVENGERS_MY_NUMBER", None)
+            out = wa("me", "hi")
+            self.assertIn(word, out); self.assertTrue(out.startswith("Sent"))
+        self.assertIn("917077745442", opened[-1])
+        wa = ms.make_tools(core, opener=opened.append, press_enter=lambda: pressed.append(1), foreground=lambda: "(5) WhatsApp",
+                           wait=lambda s: None, check_left=lambda m: True)[3]
+        self.assertIn("NOT CONFIRMED", wa("me", "hi"))
 
 
 class TestCoreWiring(unittest.TestCase):
