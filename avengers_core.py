@@ -1233,14 +1233,7 @@ if os.environ.get("AVENGERS_VISION", "1") != "0":
     except Exception as _vis_err:  # never stops the agents from starting
         print(f"  [vision not loaded: {_vis_err}]")
 
-# Phase 12: screen eyes (OCR), media (play / exact volume / brightness), WhatsApp + email by voice (ADDED; nothing replaced).
-for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", "media_tools"), ("AVENGERS_MESSAGING", "messaging")):
-    if os.environ.get(_flag, "1") != "0":
-        try:
-            import importlib as _il
-            _il.import_module(f"team.{_mod}").install(sys.modules[__name__])
-        except Exception as _p12_err:  # never stops the agents from starting
-            print(f"  [{_mod} not loaded: {_p12_err}]")
+# (Phase 12 modules and Phase 46 desk hands / screen mind are loaded further down, after BRAIN_GROUPS exists.)
 SMALL_TALK = re.compile(r"^\W*(?:(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please)\W+)*(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|nothing|nothing else|not now|later|please|"
                         r"hi|hello|hey|good|great|nice|cool|fine|i want .{0,25}|i need .{0,25}|can you help.*|help( me)?|"
                         r"how are you.*|what can you do.*|who are you.*|what next|wait)\W*$", re.I)
@@ -1677,7 +1670,7 @@ def fast_command(text):
             return vf
     except Exception as _e:
         print(f"  [vision rules skipped: {_e}]")
-    for _mod, _fn in (("screen_eyes", "screen_fast"), ("media_tools", "media_fast"), ("messaging", "message_fast")):
+    for _mod, _fn in (("desk_hands", "desk_fast"), ("screen_mind", "mind_fast"), ("screen_eyes", "screen_fast"), ("media_tools", "media_fast"), ("messaging", "message_fast")):
         try:   # Phase 12: screen / media / WhatsApp+email phrases are understood by strict rules, never by the model
             _call = getattr(__import__(f"team.{_mod}", fromlist=[_fn]), _fn)(text)
             if _call and _call[1] in TOOLS:
@@ -2431,6 +2424,18 @@ BRAIN_KEYWORDS = {
     "life": r"\b(expenses?|habits?|journal|water|sleep|medicine|meds?|routine|lists?|focus|briefing|timer)\b",
     "camera": r"\b(camera|face|see me|webcam)\b",
 }
+# Phase 12: screen eyes (OCR), media (play / exact volume / brightness), WhatsApp + email by voice (ADDED; nothing replaced).
+# Phase 46: screen mind (exact window reading) and desk hands (find/open/delete by name, open/close apps, websites, folders).
+# These need BRAIN_GROUPS / BRAIN_KEYWORDS / BRAIN_BASE, so they are loaded HERE. Before Phase 46 they were loaded too early,
+# failed with "no attribute BRAIN_GROUPS", and the agent then said it could not see the screen.
+for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", "media_tools"), ("AVENGERS_MESSAGING", "messaging"),
+                    ("AVENGERS_SCREEN_MIND", "screen_mind"), ("AVENGERS_DESK", "desk_hands")):
+    if os.environ.get(_flag, "1") != "0":
+        try:
+            import importlib as _il
+            _il.import_module(f"team.{_mod}").install(sys.modules[__name__])
+        except Exception as _p12_err:  # never stops the agents from starting
+            print(f"  [{_mod} not loaded: {_p12_err}]")
 MORE_TOOLS_SCHEMA = {"type": "function", "function": {
     "name": "more_tools", "description": "Load more tools when you need one you do not have. group is one of: " + ", ".join(BRAIN_GROUPS) + ".",
     "parameters": {"type": "object", "properties": {"group": {"type": "string"}}, "required": ["group"]}}}
