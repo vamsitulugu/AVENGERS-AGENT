@@ -27,6 +27,17 @@ from email.message import EmailMessage
 
 COUNTRY = os.environ.get("AVENGERS_COUNTRY_CODE", "91")
 ME_WORDS = {"me", "myself", "my self", "self", "my number", "my own number", "my chat", "you"}
+# Phase 50: "this number", "same number", "the last contact" mean the person you messaged or saved most recently.
+LAST_WORDS = {"this", "that", "same", "the same", "this one", "that one", "him", "her", "them", "last", "the last", "previous", "the previous"}
+LAST = {"phone": ""}
+_GREET_FIX = {"high": "hi", "hii": "hi", "hiii": "hi", "hai": "hi", "hay": "hi", "hye": "hi", "i": "hi", "hi there": "hi there"}
+
+
+def fix_greeting(msg):
+    """The speech model hears 'hi' as 'high' / 'hai'. 'high message' = a 'hi' message. Real sentences are left alone."""
+    m = re.sub(r"\s+", " ", str(msg or "").strip(" .,!?\"'")).lower()
+    m = re.sub(r"\s+(?:messages?|texts?)$", "", m)
+    return _GREET_FIX.get(m, str(msg or "").strip()) if m in _GREET_FIX and m != "i" else str(msg or "").strip()
 
 
 # ------------------------------------------------------------------ pure helpers (unit-tested)
@@ -131,6 +142,8 @@ def make_tools(core, opener=None, smtp_factory=None, press_enter=None, foregroun
             entry["email"] = email.strip()
         book[key] = entry
         _save(book)
+        if ph:
+            LAST["phone"] = ph
         return f"Saved {key}" + (f" with number {ph}" if ph else "") + (f" and email {email.strip()}" if email else "") + "."
 
     def contact_list() -> str:
@@ -151,15 +164,21 @@ def make_tools(core, opener=None, smtp_factory=None, press_enter=None, foregroun
     def _resolve(to, field):
         """-> (display name, value) or raises ValueError with a sentence to say."""
         t = str(to or "").strip()
+        if field == "phone" and re.sub(r"\s+(?:number|contact|person|chat)$", "", t.lower()) in LAST_WORDS:
+            if not LAST["phone"]:
+                raise ValueError("Which number, boss? I have not messaged or saved anyone yet this session. Say the 10 digits or a contact name.")
+            return LAST["phone"], LAST["phone"]
         if field == "phone" and t.lower() in ME_WORDS:
             _k, entry = find_contact(_load(), "me")
             mine = (entry or {}).get("phone") or normalize_phone(os.environ.get("AVENGERS_MY_NUMBER", ""))
             if not mine:
                 raise ValueError("I do not know your own number yet. Say: add contact me <your number>.")
+            LAST["phone"] = mine
             return "you", mine
         if field == "phone":
             direct = normalize_phone(t) if re.search(r"\d{8,}", t) else ""
             if direct:
+                LAST["phone"] = direct
                 return direct, direct
         else:
             if valid_email(t):
@@ -169,10 +188,12 @@ def make_tools(core, opener=None, smtp_factory=None, press_enter=None, foregroun
             raise ValueError(f"I do not have a contact called {t}. Say: add contact {t or 'name'} <number>.")
         if not entry.get(field):
             raise ValueError(f"{key} has no {field} saved. Say: add contact {key} <{field}>.")
+        if field == "phone":
+            LAST["phone"] = entry[field]
         return key, entry[field]
 
     def whatsapp_send(to: str, message: str) -> str:
-        msg = str(message or "").strip()
+        msg = fix_greeting(message)
         if not msg:
             return "ERROR: what should the message say?"
         try:
@@ -310,6 +331,10 @@ _WA_FREE = [
 ]
 
 
+# no app named, but the target is a phone number or "this number": WhatsApp is the only thing a bare number can mean here
+_WA_NUMBER = re.compile(r"^(?:send|text)\s+(?:a\s+|an\s+)?(.+?)(?:\s+(?:messages?|texts?))?\s+(?:to|for)\s+((?:this|that|the same|same|last|previous)\s+number|\+?\d[\d \-]{8,15}\d)$", re.I)
+
+
 def wa_free(t):
     """Free phrasing -> (target, message) or None. target = a phone number, a contact name, or 'me'."""
     for i, rx in enumerate(_WA_FREE):
@@ -318,7 +343,9 @@ def wa_free(t):
             continue
         msg, tgt = (m.group(2), m.group(1)) if i == 3 else (m.group(1), m.group(2) if m.lastindex and m.lastindex >= 2 else "")
         msg = (msg or "").strip(" \"'")
-        tgt = re.sub(r"\(\s*you\s*\)|\bchat\b|\bnumber\b|\bcontact\b|'s\b", " ", tgt or "", flags=re.I)
+        tgt = re.sub(r"\(\s*you\s*\)|\bchat\b|'s\b", " ", tgt or "", flags=re.I)
+        if not re.match(r"^(?:this|that|same|the same|last|previous)\b", tgt.strip(), re.I):
+            tgt = re.sub(r"\bnumber\b|\bcontact\b", " ", tgt, flags=re.I)
         tgt = re.sub(r"\s+", " ", tgt).strip(" ,.")
         num = _NUM_ANY.search(tgt)
         if num:
@@ -326,7 +353,12 @@ def wa_free(t):
         elif tgt.lower() in ME_WORDS or not tgt:
             tgt = "me"
         if msg:
-            return tgt, msg
+            return tgt, fix_greeting(msg)
+    m = _WA_NUMBER.match(t)
+    if m:
+        tgt = m.group(2).strip()
+        num = _NUM_ANY.search(tgt)
+        return (num.group(0).strip() if num else "this"), fix_greeting(m.group(1))
     return None
 
 

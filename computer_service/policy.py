@@ -70,7 +70,10 @@ def normalise_keys(said):
 
 # Never sent as keys, even when approved or inside an autonomy session.
 _NEVER_COMBOS = {"ctrl+alt+delete", "ctrl+shift+esc", "ctrl+alt+shift+delete", "alt+ctrl+delete"}
-_WIN_OK = {"win+d"}   # show desktop is the only Windows-key shortcut allowed
+# Phase 50: show desktop plus a short list of harmless Windows-key shortcuts (snip, clipboard history, voice typing, notifications, quick settings,
+# task view, project, widgets, virtual desktops). Run (win+r), Win+X, Settings (win+i), Search and everything else stay blocked.
+_WIN_OK = {"win+d", "shift+win+s", "win+tab", "win+v", "win+h", "win+n", "win+a", "win+p", "win+w",
+           "ctrl+win+d", "ctrl+win+right", "ctrl+win+left", "ctrl+win+f4"}
 
 
 def key_never(norm):

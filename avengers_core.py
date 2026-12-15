@@ -1670,7 +1670,7 @@ def fast_command(text):
             return vf
     except Exception as _e:
         print(f"  [vision rules skipped: {_e}]")
-    for _mod, _fn in (("desk_hands", "desk_fast"), ("screen_mind", "mind_fast"), ("screen_eyes", "screen_fast"), ("media_tools", "media_fast"), ("messaging", "message_fast")):
+    for _mod, _fn in (("system_hands", "system_fast"), ("desk_hands", "desk_fast"), ("screen_mind", "mind_fast"), ("screen_eyes", "screen_fast"), ("media_tools", "media_fast"), ("messaging", "message_fast")):
         try:   # Phase 12: screen / media / WhatsApp+email phrases are understood by strict rules, never by the model
             _call = getattr(__import__(f"team.{_mod}", fromlist=[_fn]), _fn)(text)
             if _call and _call[1] in TOOLS:
@@ -2035,6 +2035,11 @@ def parse_address(text):
 def respond(label, how, user_text, chat_log):
     global LAST_OK
     reply, actions = run_specialist(label, user_text, chat_log)
+    if BRAIN_ON and label == "CHAT" and how == "model" and not actions and REFUSAL_RE.search(reply) and wants_action(user_text):
+        # Phase 50: the chat model refused something that is really a job ("I'm sorry, but I can't help with that"): the Brain does it instead
+        print(paint("  (the chat model refused a job, so the Brain takes it)", "90"))
+        emit("route", label="CAPTAIN")
+        return respond_brain("brain mode: chat refused a job", user_text, chat_log)
     if BRAIN_ON and label != "CHAT" and how not in ("forced", "you called this character"):
         # a specialist that refused ("I cannot ...") or whose tool failed is not the end: the Brain thinks about the request and tries another way
         stuck = (not actions and REFUSAL_RE.search(reply)) or \
@@ -2353,8 +2358,19 @@ NUDGES = ("Use one of your tools to do this now. Do not answer without calling a
           "There is no ready-made tool? Then write a short Python 3 script and call run_python, or use terminal_run. Do it now. Do not say you cannot.")
 
 
+# Phase 50: "In WhatsApp send hi ...", "on youtube play ...", "using chrome open ..." start with a place word, not a verb, and used to be
+# treated as chat (the model then answered "I can't help with that"). An action verb in the first words of such a sentence is a job too.
+_ACT_PLACE = re.compile(r"^\W*(?:in|on|using|via|with|from|at|through)\b", re.I)
+_ACT_ANY = re.compile(r"\b(?:send|text|play|open|close|turn|switch|set|delete|remove|download|install|create|make|find|search|lock|restart|shut ?down|"
+                      r"minimi[sz]e|maximi[sz]e|connect|disconnect|enable|disable|screenshot|type|write|click|scroll|save|copy|paste|upload|share|call|dial|post|book|order)\b", re.I)
+
+
 def wants_action(text):
-    return bool(_ACT_LEAD.match(str(text or "").strip()))
+    t = str(text or "").strip()
+    if _ACT_LEAD.match(t):
+        return True
+    head = " ".join(t.split()[:6])
+    return bool(_ACT_PLACE.match(head) and _ACT_ANY.search(head))
 
 
 def _clip(text, n):
@@ -2429,7 +2445,7 @@ BRAIN_KEYWORDS = {
 # These need BRAIN_GROUPS / BRAIN_KEYWORDS / BRAIN_BASE, so they are loaded HERE. Before Phase 46 they were loaded too early,
 # failed with "no attribute BRAIN_GROUPS", and the agent then said it could not see the screen.
 for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", "media_tools"), ("AVENGERS_MESSAGING", "messaging"),
-                    ("AVENGERS_SCREEN_MIND", "screen_mind"), ("AVENGERS_DESK", "desk_hands")):
+                    ("AVENGERS_SCREEN_MIND", "screen_mind"), ("AVENGERS_DESK", "desk_hands"), ("AVENGERS_SYSTEM", "system_hands")):
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
