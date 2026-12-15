@@ -29,7 +29,10 @@ def cancelled():
 _YES = re.compile(r"^\W*(?:yes|yeah|yep|yup|sure|ok|okay|approve|approved|allow|confirm|go ahead|do it)"
                   r"(?:\W+(?:please|go ahead|do it|approve it|allow it|approve|it))?\W*$", re.I)
 _NO = re.compile(r"^\W*(?:no|nope|nah|stop|cancel|deny|denied|reject|don'?t|do not|never mind)"
-                 r"(?:\W+(?:please|do it|that|deny it|reject it|it))?\W*$", re.I)
+                 r"(?:\W+(?:please|do it|that|deny it|reject it|it|approve(?:\W+it)?|allow(?:\W+it)?))?\W*$", re.I)
+# a RISKY request needs the explicit word: "approve", "yes approve", "yes, I approve it", "confirm". A bare "yes" / "ok" is not enough.
+_APPROVE = re.compile(r"^\W*(?:(?:yes|yeah|yep|yup|sure|ok|okay|please)\W+)*(?:i\s+)?(?:approve|approved|confirm|confirmed|allow)"
+                      r"(?:\W+(?:it|this|that|please|request|now))*\W*$", re.I)
 _EMERGENCY = re.compile(r"\b(emergency stop|stop everything|kill switch|kill everything|freeze everything|panic)\b", re.I)
 _STOP_WORDS = (r"(?:stop(?: (?:that|it|this|talking|speaking|working|typing|writing|the (?:task|job)|doing (?:that|this|it)|what you(?:'?re| are) doing))?|"
                r"cancel(?: (?:that|it|this|the (?:task|job)))?|abort|wait|hold on|hang on|never ?mind|enough|quiet|that'?s wrong|not that|wrong)")
@@ -56,17 +59,20 @@ def _words(text):
     return _WORD.findall((text or "").lower())
 
 
-def classify(text, busy=False, speaking=False, pending_voice_ok=0, pending=0):
+def classify(text, busy=False, speaking=False, pending_voice_ok=0, pending=0, pending_strong=0):
     """What does this sentence mean for the job that is running right now? See the module doc.
     pending_voice_ok: a single LOW-RISK permission question is waiting (yes AND no work).  pending: a single permission question
-    of any risk is waiting (only NO works by voice: refusing is always safe, approving a risky thing stays on the screen)."""
+    of any risk is waiting (NO always works: refusing is always safe).  pending_strong: the question waiting is RISKY, but approving risky
+    ones by voice is on, so it needs the explicit word "approve" (a bare "yes" is not enough)."""
     text = (text or "").strip()
     if not text:
         return None, None
     if _LISTEN_STOP.search(text) and len(_words(text)) <= 8:
         return None, None                      # "stop listening" has its own, older rule
-    if pending_voice_ok or pending:            # a permission question is waiting
+    if pending_voice_ok or pending_strong or pending:   # a permission question is waiting
         if pending_voice_ok and _YES.match(text):
+            return "approve", None
+        if pending_strong and _APPROVE.match(text):
             return "approve", None
         if _NO.match(text):
             return "deny", None

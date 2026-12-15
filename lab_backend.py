@@ -535,11 +535,14 @@ class Backend:
             return []
 
     def _voice_pending(self):
-        """Every permission question waiting right now: [(kind, id, text, low_risk)]. Only LOW-RISK ones may be answered by voice
-        (same rule as the terminal: shell commands, overwrites, moves, deletes and anything with a warning stay on the screen)."""
+        """Every permission question waiting right now, oldest first: [(kind, id, text, low_risk, needs_approve_word)].
+        LOW-RISK ones are answered by a plain "yes" / "no". RISKY ones (shell commands, overwrites, moves, deletes, anything with a warning)
+        are answered by "no", or by a clear "approve" (a bare "yes" is not enough) unless AVENGERS_VOICE_APPROVE_RISKY=0.
+        The mini window shows the same first question, so what you see is what your voice answers."""
         core = self._m.core
         ok_re = getattr(core, "VOICE_OK_RE", None)
         allowed = bool(getattr(core, "VOICE_APPROVE", True))
+        risky_ok = allowed and bool(getattr(core, "VOICE_APPROVE_RISKY", True))
 
         def low(text, tags=""):
             return bool(allowed and ok_re and ok_re.match(str(text or "")) and "Warning:" not in str(text or "") and not tags)
@@ -547,10 +550,25 @@ class Backend:
         with self._lock:
             for pid, p in self.prompts.items():
                 if p.get("kind") in ("confirm", "delete"):
-                    out.append(("prompt", pid, p.get("text", ""), p.get("kind") == "confirm" and low(p.get("text"))))
+                    lo = p.get("kind") == "confirm" and low(p.get("text"))
+                    out.append(("prompt", pid, p.get("text", ""), lo, bool(risky_ok and not lo)))
             for p in (self.approvals or {}).get("pending", []):
-                out.append(("approval", p["id"], p.get("title", ""), low(p.get("title"), p.get("warn"))))
+                lo = low(p.get("title"), p.get("warn"))
+                out.append(("approval", p["id"], p.get("title", ""), lo, bool(risky_ok and not lo)))
         return out
+
+    def _voice_ask(self):
+        """For the mini window's card: the oldest waiting question (the one a spoken answer goes to) and what the voice must say for it."""
+        if not self._m:
+            return None
+        try:
+            pend = self._voice_pending()
+        except Exception:
+            return None
+        if not pend:
+            return None
+        kind, pid, _text, low, strong = pend[0]
+        return {"id": pid, "via": "answer" if kind == "prompt" else "decide", "need": "yes" if low else ("approve" if strong else "screen"), "n": len(pend)}
 
     def _say_bg(self, text):
         core = self._m.core
@@ -572,10 +590,10 @@ class Backend:
         if named and named[1]:
             text = named[1]                      # "Tony, stop" is a stop
         pend = self._voice_pending()
-        low = [p for p in pend if p[3]]
-        one = len(pend) == 1
+        first = pend[0] if pend else None      # the oldest question: it is the one the mini window shows and the one a spoken answer is for
         kind, rest = interrupt.classify(text, busy=self.busy, speaking=self.speaking,
-                                        pending_voice_ok=1 if (one and len(low) == 1) else 0, pending=1 if one else 0)
+                                        pending_voice_ok=1 if (first and first[3]) else 0, pending=1 if first else 0,
+                                        pending_strong=1 if (first and first[4]) else 0)
         working = self.busy or self.speaking
         # stopping is always safe, so a bare "stop" never needs the wake word while something is running.
         # A correction starts a NEW job, so it still needs one (or the awake window).
@@ -583,10 +601,13 @@ class Backend:
             called = core.parse_wake(heard) is not None or bool(core.parse_address(heard))
             if not (called or time.time() < self.awake_until):
                 return False
-        if kind is None and pend and (interrupt._YES.match(text) or interrupt._NO.match(text)):
-            self.note("  (that request needs the screen: use Approve / Reject)" if one
-                      else f"  ({len(pend)} requests are waiting: use the Approvals card)")
-            self._say_bg("That one needs the screen." if one else "Several requests are waiting. Please use the screen.")
+        if kind is None and first and (interrupt._YES.match(text) or interrupt._NO.match(text)):
+            if first[4]:      # a risky request and only a bare "yes": ask for the clear word, do nothing
+                self.note("  (that request is risky: say \"approve\" to allow it, or \"no\" to refuse)")
+                self._say_bg("That one is risky. Say approve to allow it, or no to refuse.")
+            else:
+                self.note("  (that request needs the screen: use Approve / Reject)")
+                self._say_bg("That one needs the screen.")
             return True
         if kind == "deny" and interrupt.is_stop(text):
             kind = "stop"                        # "stop" on an open question means: refuse it AND drop the job
@@ -596,7 +617,8 @@ class Backend:
             core.log(f"[voice approval] heard {heard!r} -> {'approved' if ok else 'denied'}: {str(title)[:120]}")
             self.note(f"  Voice: {'approved' if ok else 'denied'} - {str(title).splitlines()[0][:100]}", "ok" if ok else "bad")
             self.answer(pid, ok) if who == "prompt" else self.decide(pid, ok)
-            self._say_bg("Approved." if ok else "Denied.")
+            more = len(pend) - 1
+            self._say_bg(("Approved." if ok else "Denied.") + (f" {more} more waiting." if more else ""))
             return True
         if kind == "emergency":
             self.note("  Voice: EMERGENCY STOP", "bad")
@@ -871,13 +893,28 @@ class Backend:
         return ok
 
     def _ask_line(self, message, tags=None):
-        """What the hero says out loud when he needs permission: low-risk ones can be answered with 'yes' / 'no'."""
+        """What the hero says out loud when he needs permission. Low-risk: 'yes' / 'no'. Risky: he reads out what he wants to do,
+        then 'approve' / 'no' (unless AVENGERS_VOICE_APPROVE_RISKY=0, then he sends you to the screen)."""
         core = self._m.core
         ok_re = getattr(core, "VOICE_OK_RE", None)
         msg = str(message or "")
-        if self.ears and getattr(core, "VOICE_APPROVE", True) and ok_re and ok_re.match(msg) and "Warning:" not in msg and not tags:
-            return f"{msg.strip().splitlines()[0][:120]}. Say yes or no."
+        if self.ears and getattr(core, "VOICE_APPROVE", True):
+            if ok_re and ok_re.match(msg) and "Warning:" not in msg and not tags:
+                return f"{msg.strip().splitlines()[0][:120]}. Say yes or no."
+            if getattr(core, "VOICE_APPROVE_RISKY", True):
+                return f"{self._spoken_request(msg, tags)} Say approve, or no."
         return "I need your permission. Please check the screen."
+
+    @staticmethod
+    def _spoken_request(msg, tags=""):
+        """The request in a few spoken words: its first two lines (the command itself is on the second) and any warning."""
+        lines = [ln.strip() for ln in str(msg or "").splitlines() if ln.strip()]
+        warn = [ln for ln in lines if ln.lower().startswith("warning:")] or ([f"Warning: {tags}"] if tags else [])
+        body = [ln for ln in lines if not ln.lower().startswith("warning:")][:2]
+        text = ", ".join(body)[:170].rstrip(" :,")
+        if warn:
+            text += ". " + warn[0].replace("Warning:", "Warning,", 1)[:60]
+        return (text or "I need your permission") + "."
 
     def _delete_ask(self, p):
         """voice_rules asks (from any thread) whether to delete a file; the answer is reported back through the worker."""
@@ -1006,5 +1043,5 @@ class Backend:
                     "tail": self._tail, "ready": self.ready, "init_error": self.init_error, "version": self.version, "model": self.model,
                     "busy": self.busy, "forced": self.forced, "plan": self.plan_text, "tasks": self.tasks, "memory": self.memory,
                     "ollama": self.ollama, "approvals": self.approvals, "toggles": dict(self.toggles), "mic": self.mic, "speaking": self.speaking,
-                    "prompts": list(self.prompts.values()), "prefill": self.prefill, "face": self._face(), "gate": self.gate,
+                    "prompts": list(self.prompts.values()), "voice_ask": self._voice_ask(), "prefill": self.prefill, "face": self._face(), "gate": self.gate,
                     "loaded": {"agents": self.ready, "speech": bool(self._m and getattr(self._m.core, "_whisper", None))}}

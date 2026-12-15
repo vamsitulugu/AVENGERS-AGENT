@@ -7,12 +7,13 @@ import { createAnimator } from './anim.js?v=4';
 import { createPerformer } from './performer.js?v=2';
 import { PERSONA, analyse } from './emotion.js';
 import { AGENT_META, IDS, stationView } from './livestate.js';
+import { MAX_KEEP, currentAsk, progressOf, nextLikely, toDispose, createReactions } from './minilogic.js?v=1';
 // AVENGERS MINI (page): ONE hero, upper body only, on a transparent canvas. It is shown by the little desktop shell in mini_app/ (Electron) as a
 // floating window above every app. It reads the same /api/state and /api/panel as the lab, so it always shows the hero who is working, acts out
 // what that hero says (mood, head, hands) and shows the live step. Same character code as the lab (anim.js arms, performer.js head and face).
 const $ = (id) => document.getElementById(id);
 const api = window.miniApi || { ignoreMouse() {}, drag() {}, activity() {}, hide() {}, offline() {}, menu() {}, onLock() {} };
-const post = (name) => fetch('/api/do/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+const post = (name, body) => fetch('/api/do/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).catch(() => {});
 const labelToId = Object.fromEntries(IDS.map((i) => [AGENT_META[i].label, i]));
 const FRAME = { hulk: 1.32, ironman: 1.05 };   // how much of the body fits the window (wide heroes need more room)
 
@@ -27,7 +28,7 @@ scene.add(hemi, key, rim, key.target, rim.target);
 const loader = new GLTFLoader().register((p) => new SpecGlossPlugin(p)).setMeshoptDecoder(MeshoptDecoder).setDRACOLoader(new DRACOLoader().setDecoderPath('vendor/draco/'));
 let TUNING = {}, files = [];
 const heroes = new Map();   // id -> hero (at most two stay in memory)
-let cur = null, loading = null, wantId = 'ironman'; const failedAt = {};   // a hero that could not load is retried after 15 s, not every frame
+let cur = null, loading = null, preloading = null, prevId = null, wantId = 'ironman'; const failedAt = {};   // a hero that could not load is retried after 15 s, not every frame
 
 async function loadHero(id) {
   const cfg = CONFIG[id], f = files.find((x) => cfg.match.test(x)); if (!f) throw new Error('no .glb for ' + id);
@@ -51,25 +52,31 @@ function dispose(h) {
 }
 function show(h) {
   for (const o of heroes.values()) o.holder.visible = o === h;
+  if (cur && cur.id !== h.id) prevId = cur.id;
   cur = h; const F = FRAME[h.id] || 1.1, vh = 0.56 * h.H * F, cy = 0.735 * h.H - 0.02 * h.H * F, d = vh / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   camera.position.set(0, cy, d); camera.lookAt(0, cy, 0);
   key.position.set(h.H * 0.7, h.H * 1.2, h.H * 1.4); key.target.position.set(0, cy, 0); rim.position.set(-h.H * 0.8, h.H * 0.9, -h.H * 0.9); rim.target.position.set(0, cy, 0);
   const c = '#' + new THREE.Color(AGENT_META[h.id].color).getHexString(); document.documentElement.style.setProperty('--c', c); $('name').textContent = AGENT_META[h.id].name;
 }
+function nextId() { return nextLikely({ here: cur && cur.id, prevId, state, panel, labelToId }); }
+function trim(keepNow) {   // drop the oldest heroes beyond MAX_KEEP, but never the one on screen, the one just asked for, the one loading, or (if possible) the previous and the next
+  for (const id of toDispose([...heroes.keys()], [cur && cur.id, keepNow, preloading], [prevId, nextId()])) { const o = heroes.get(id); if (o) dispose(o); }
+}
 async function switchTo(id) {
   if (loading || (cur && cur.id === id) || performance.now() - (failedAt[id] || -1e9) < 15000) return;
   const have = heroes.get(id);
-  if (have) { show(have); return; }
+  if (have) { show(have); trim(id); return; }
+  if (preloading === id) { $('load').textContent = 'LOADING ' + AGENT_META[id].name + '…'; $('load').classList.remove('hide'); return; }   // already on its way: pickHero asks again in 0.5 s
   loading = id; $('load').textContent = 'LOADING ' + AGENT_META[id].name + '…'; $('load').classList.remove('hide');
   try {
     const h = await loadHero(id);
-    for (const o of [...heroes.values()]) if (heroes.size > 2 && o !== h && o !== cur) dispose(o);
-    show(h);
+    show(h); trim(id);
   } catch (e) { console.error('[mini] could not load', id, e); failedAt[id] = performance.now(); $('load').textContent = 'COULD NOT LOAD ' + AGENT_META[id].name; setTimeout(() => $('load').classList.add('hide'), 4000); loading = null; return; }
   $('load').classList.add('hide'); loading = null;
 }
 
 // ---------------------------------------------------------------- what the team is doing
+const reactions = createReactions(); let reactUntil = 0, reactLook = null, answeredId = '', shownAsk = null;
 let state = { agents: {} }, panel = {}, gotState = false, gotPanel = false, since = 0, lastOk = performance.now(), say = { who: '', text: '', id: 0, at: 0 }, script = null, frame = { mood: 'neutral', headKey: 0, head: null };
 const rows = (r) => r.filter((x) => x.kind === 'agent' && x.text);
 async function pollState() {
@@ -84,6 +91,7 @@ async function pollPanel() {
       if (!p.unchanged) {
         const first = panel.epoch === undefined, fresh = rows(p.console || []), last = fresh[fresh.length - 1];
         since = p.seq;
+        for (const r of p.console || []) if (r.kind === 'bad' && !/denied|refus|cancel|stopp/i.test(r.text || '')) reactions.bad();   // something went wrong during the job
         if (last && last.id !== say.id) { if (first) say = { who: last.who, text: last.text, id: last.id, at: -1e9 }; else onSay(last); }   // old rows are remembered, not acted out again
         panel = { ...p, console: undefined };
       }
@@ -101,22 +109,40 @@ function onSay(row) {   // a hero said something: act it out (mood, head move, o
   } catch (e) { script = null; }
 }
 
+function react(kind) {   // work finished well ('ok') or went wrong ('bad'): face, head and one gesture for about 3 s, and the card flashes green or red
+  const id = (cur && cur.id) || wantId;
+  try {
+    const sc = analyse(kind === 'ok' ? 'All done, finished.' : 'Sorry, that failed.', id), s0 = sc.sentences[0];
+    frame.mood = sc.mood; frame.headKey++; frame.head = s0 ? s0.head : null; reactLook = s0 || null; reactUntil = performance.now() + 3000;
+    if (cur && cur.anim && s0 && s0.gesture) cur.anim.play(s0.gesture, 2.2);
+  } catch (e) { /* the card still flashes */ }
+  const c = $('card'); c.classList.remove('ok', 'bad'); void c.offsetWidth; c.classList.add(kind); setTimeout(() => c.classList.remove(kind), 3000);
+}
+setInterval(() => { if (!gotState || !gotPanel) return; const r = reactions.step({ busy: !!panel.busy, plan: state.plan, now: performance.now(), sayAt: say.at }); if (r) react(r); }, 500);
+
 // ---------------------------------------------------------------- card + window behaviour
 let lastBits = '';
 function paintCard() {
   const id = (cur && cur.id) || wantId, label = AGENT_META[id].label, ag = (state.agents || {})[label] || {};
   const online = performance.now() - lastOk < 4000, busy = !!panel.busy, speaking = !!panel.speaking, mic = String(panel.mic || ''), approvals = ((panel.approvals && panel.approvals.pending) || []).length + (panel.prompts || []).length;
   const level = online ? stationView(state, id).level : 0, listening = /listen/i.test(mic) && !busy && !speaking;
-  const stt = !online ? 'LAB OFFLINE' : approvals ? 'NEEDS YOUR OK' : speaking ? 'SPEAKING' : busy || level ? (level === 2 ? 'WORKING' : 'THINKING') : listening ? 'LISTENING' : 'STANDING BY';
+  const stt = !online ? 'LAB OFFLINE' : waiting ? 'NEEDS YOUR OK' : speaking ? 'SPEAKING' : busy || level ? (level === 2 ? 'WORKING' : 'THINKING') : listening ? 'LISTENING' : 'STANDING BY';
   const cls = !online ? '' : speaking ? 'talk' : busy || level ? 'work' : listening ? 'listen' : '';
-  const plan = String(panel.plan || '').replace(/^Plan:\s*/i, ''), step = approvals ? 'Say yes or no, or open AVENGERS LAB to approve.' : (busy || level) ? (ag.detail || plan || '') : '';
+  const ask0 = currentAsk(panel), ask = ask0 && ask0.id !== answeredId ? ask0 : null, waiting = !!ask || (approvals > 0 && !ask0), prog = progressOf(state, busy);
+  shownAsk = ask;   // a click answers the question that is on the card, never a newer one
+  const plan = String(panel.plan || '').replace(/^Plan:\s*/i, ''), step = ask ? '' : waiting ? 'Open AVENGERS LAB to answer.' : prog ? prog.text : (busy || level) ? (ag.detail || plan || '') : '';
   const recent = performance.now() - say.at < 45000 || speaking, text = recent && say.text ? String(say.text).replace(/^[A-Z_ ]+:\s*/, '') : '';
   const nm = AGENT_META[id].name; if ($('name').textContent !== nm) { $('name').textContent = nm; document.documentElement.style.setProperty('--c', '#' + new THREE.Color(AGENT_META[id].color).getHexString()); }
-  const bits = [stt, cls, step, text, busy, speaking, mic.slice(0, 6)].join('|'); if (bits === lastBits) return; lastBits = bits;
+  const bits = [stt, cls, step, text, busy, speaking, mic.slice(0, 6), ask ? ask.id + ask.need + ask.n + ask.text : '', prog ? prog.text + prog.frac.toFixed(2) : ''].join('|'); if (bits === lastBits) return; lastBits = bits;
   $('stt').textContent = stt; $('state').className = cls; $('step').textContent = step; $('say').textContent = text;
+  $('ask').classList.toggle('on', !!ask);
+  if (ask) { $('askt').textContent = ask.text; $('askw').textContent = ask.warn ? '⚠ ' + ask.warn : ''; $('askw').classList.toggle('on', !!ask.warn); $('askh').textContent = ask.hint + (ask.n > 1 ? `  (1 of ${ask.n})` : ''); }
+  const pr = $('prog'), bar = !!prog || (busy && !ask); pr.classList.toggle('on', bar); pr.classList.toggle('ind', bar && !prog); pr.firstElementChild.style.width = prog ? Math.round(prog.frac * 100) + '%' : '';
   $('dots').classList.toggle('on', busy); $('stop').classList.toggle('on', busy || speaking); $('mic').classList.toggle('on', /listen|hear/i.test(mic) || !!(panel.toggles && panel.toggles.talk));
 }
 $('stop').onclick = () => post('stopjob'); $('mic').onclick = () => post('mic');
+const answer = (ok) => { const a = shownAsk; if (!a || a.id === answeredId) return; answeredId = a.id; post(a.via, { id: a.id, ok }); lastBits = ''; };   // tap = same as saying "yes" / "approve" / "no"
+$('yes').onclick = () => answer(true); $('no').onclick = () => answer(false);
 
 // click-through: the window passes every click to the app underneath, except over the hero's body (not the empty background) and the card
 let over = false, dragging = false, locked = false;   // locked = "Fixed" chosen in the right-click menu (the menu itself is native, made by mini_app/main.js)
@@ -141,6 +167,16 @@ function pickHero() {   // who should be on screen: runs even while the window i
   if (gotState && gotPanel && (!cur || (wantId !== cur.id && !loading))) switchTo(wantId);   // not before the first answer: no wasted load of the wrong hero
 }
 setInterval(pickHero, 500);
+// While nothing is happening on screen, load the hero who is most likely to speak next (the one already picked, the one you pinned, the previous one,
+// else the team leader), so switching to him is instant. Never while a hero is talking or the window is being dragged.
+let lastPreload = 0;
+async function preloadNext() {
+  if (!cur || loading || preloading || panel.speaking || dragging || performance.now() - lastPreload < 3000) return;
+  const id = nextId(); if (!id || heroes.has(id) || performance.now() - (failedAt[id] || -1e9) < 15000) return;
+  preloading = id;
+  try { await loadHero(id); lastPreload = performance.now(); trim(null); } catch (e) { failedAt[id] = performance.now(); console.warn('[mini] preload failed for', id, e); } finally { preloading = null; }
+}
+setInterval(preloadNext, 1500);
 const clock = new THREE.Clock();
 function tick() {
   if (document.hidden) { clock.getDelta(); return; }
@@ -151,7 +187,7 @@ function tick() {
     a.pivot.rotation.x = a.lean + 0.01 * Math.sin(t * 1.3); a.holder.rotation.y = 0.04 * Math.sin(t * 0.45);
     if (a.mixer) a.mixer.update(dt); else a.root.scale.y = a.baseScaleY * (1 + 0.005 * Math.sin(t * 1.6));
     const s0 = script && script.sentences[0], mouth = talking ? Math.min(1, 0.2 + 0.6 * Math.abs(Math.sin(t * 11)) * (0.6 + 0.4 * Math.sin(t * 3.1 + 1))) : 0;
-    const f = { mouth, smile: talking && s0 ? s0.smile : 0.1, brow: talking && s0 ? s0.brow : 0, energy: talking ? 0.6 : 0.3, mood: talking ? frame.mood : 'neutral', talking, level: v.level, listening: /listen/i.test(String(panel.mic || '')) && !panel.busy && !talking, headKey: frame.headKey, head: frame.head };
+    const reacting = !talking && reactLook && performance.now() < reactUntil, f = { mouth, smile: talking && s0 ? s0.smile : reacting ? reactLook.smile : 0.1, brow: talking && s0 ? s0.brow : reacting ? reactLook.brow : 0, energy: talking || reacting ? 0.6 : 0.3, mood: talking || reacting ? frame.mood : 'neutral', talking, level: v.level, listening: /listen/i.test(String(panel.mic || '')) && !panel.busy && !talking, headKey: frame.headKey, head: frame.head };
     if (a.perf) { try { a.perf.update(dt, t, f); } catch (e) { console.error('[mini] face stopped', e); a.perf = null; } }
     if (a.anim) { try { a.anim.update(dt, t, v.level); } catch (e) { console.error('[mini] hands stopped', e); try { a.anim.relax(); } catch (e2) { /* ignore */ } a.anim = null; } }
     renderer.render(scene, camera);

@@ -106,6 +106,9 @@ def log(line):
 # Phase 7: answer a LOW-RISK permission question by voice ("yes" / "no"). Anything destructive, any shell command, anything
 # with a warning, and anything that is not on this short list is still asked on the keyboard. AVENGERS_VOICE_APPROVE=0 turns it off.
 VOICE_APPROVE = os.environ.get("AVENGERS_VOICE_APPROVE", "1") != "0"
+# Phase 38: in the lab, a RISKY request (commands, overwrites, moves, deletes, anything with a warning) can also be approved by voice, but only
+# with the word "approve" ("yes approve"); a plain "yes" is not enough. AVENGERS_VOICE_APPROVE_RISKY=0 puts those back on the screen only.
+VOICE_APPROVE_RISKY = os.environ.get("AVENGERS_VOICE_APPROVE_RISKY", "1") != "0"
 VOICE_OK_RE = re.compile(r"^\s*(?:Click control|Click '|Press \S+ in|Type \d+ characters|Turn the camera on)", re.I)
 YES_STRICT = re.compile(r"^\W*(?:yes|yeah|yep|yup|sure|ok|okay|approve|approved|allow|confirm|go ahead|do it)(?:\W+(?:please|go ahead|do it))?\W*$", re.I)
 NO_STRICT = re.compile(r"^\W*(?:no|nope|nah|stop|cancel|deny|denied|reject|don'?t|do not|never mind)(?:\W+(?:please|do it|that))?\W*$", re.I)

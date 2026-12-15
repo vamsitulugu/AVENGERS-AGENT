@@ -78,23 +78,80 @@ class Control(unittest.TestCase):
         self.assertTrue(self.b._voice_control("no"))
         self.assertIs(box["ok"], False)
 
-    def test_risky_popup_cannot_be_approved_by_voice_but_can_be_refused(self):
-        pid, ev, box = self.ask(RISKY)
-        self.assertTrue(self.b._voice_control("yes, approve it"))   # handled: told to use the screen
-        self.assertFalse(ev.is_set(), "a shell command must never be approved by voice")
-        self.assertTrue(self.b._voice_control("no"))
-        self.assertIs(box["ok"], False)
+    def test_risky_popup_needs_the_word_approve(self):
+        for bare in ("yes", "ok", "yeah sure", "go ahead", "do it"):
+            pid, ev, box = self.ask(RISKY)
+            self.b._voice_control(bare)      # he asks for the clear word (a lone "ok" is filtered out as noise before that)
+            self.assertFalse(ev.is_set(), "a bare '" + bare + "' must not approve a shell command")
+            self.b._end_ask(pid)
 
-    def test_warning_text_is_never_low_risk(self):
+    def test_risky_popup_is_approved_by_yes_approve(self):
+        for ok in ("yes approve", "Yes, approve it.", "approve", "I approve", "yes I approve it", "confirm"):
+            pid, ev, box = self.ask(RISKY)
+            self.assertTrue(self.b._voice_control(ok), ok)
+            self.assertTrue(ev.is_set(), ok)
+            self.assertIs(box["ok"], True, ok)
+            self.b._end_ask(pid)
+
+    def test_risky_popup_can_always_be_refused(self):
+        for no in ("no", "don't approve", "do not approve it", "deny", "reject"):
+            pid, ev, box = self.ask(RISKY)
+            self.assertTrue(self.b._voice_control(no), no)
+            self.assertIs(box["ok"], False, no)
+            self.b._end_ask(pid)
+
+    def test_risky_by_voice_can_be_switched_off(self):
+        with mock.patch.object(core, "VOICE_APPROVE_RISKY", False):
+            pid, ev, box = self.ask(RISKY)
+            self.assertTrue(self.b._voice_control("yes approve"))   # handled: told to use the screen
+            self.assertFalse(ev.is_set())
+            self.assertTrue(self.b._voice_control("no"))
+            self.assertIs(box["ok"], False)
+
+    def test_everything_off_means_no_voice_approval_at_all(self):
+        with mock.patch.object(core, "VOICE_APPROVE", False):
+            pid, ev, box = self.ask(LOW)
+            self.b._voice_control("yes")
+            self.b._voice_control("yes approve")
+            self.assertFalse(ev.is_set())
+
+    def test_a_warning_needs_the_word_approve_too(self):
         pid, ev, box = self.ask(LOW + "\n    Warning: deletes data")
         self.b._voice_control("yes")
         self.assertFalse(ev.is_set())
+        self.assertTrue(self.b._voice_control("yes approve"))
+        self.assertIs(box["ok"], True)
 
-    def test_two_popups_need_the_screen(self):
-        _, ev1, _ = self.ask(LOW)
-        _, ev2, _ = self.ask("Press ctrl+s in Notepad")
+    def test_the_hero_listening_to_himself_does_not_approve(self):
+        pid, ev, box = self.ask(RISKY)
+        avengers_voice.SPOKEN.append((time.time(), self.b._ask_line(RISKY)))
+        self.b._voice_control("Say approve, or no.")
+        self.b._voice_control("approve or no")
+        self.assertFalse(ev.is_set())
+
+    def test_two_popups_the_oldest_is_answered_first(self):
+        pid1, ev1, box1 = self.ask(LOW)
+        pid2, ev2, box2 = self.ask("Press ctrl+s in Notepad")
+        self.assertTrue(self.b._voice_control("yes"))
+        self.assertTrue(ev1.is_set() and box1["ok"] is True)
+        self.assertFalse(ev2.is_set(), "only one question per answer")
+
+    def test_a_low_risk_second_question_is_not_answered_by_a_bare_yes_meant_for_a_risky_first(self):
+        pid1, ev1, _ = self.ask(RISKY)
+        pid2, ev2, _ = self.ask(LOW)
         self.b._voice_control("yes")
         self.assertFalse(ev1.is_set() or ev2.is_set())
+
+    def test_ask_line_reads_out_what_a_risky_request_will_do(self):
+        self.b.ears = object()
+        line = self.b._ask_line(RISKY)
+        self.assertIn("pip install x", line)
+        self.assertTrue(line.endswith("Say approve, or no."), line)
+        self.assertEqual(self.b._ask_line(LOW), "Click control 'Save' in window 'Notepad'. Say yes or no.")
+        warn = self.b._ask_line(LOW + "\n    Warning: deletes data")
+        self.assertIn("Warning, deletes data", warn)
+        with mock.patch.object(core, "VOICE_APPROVE_RISKY", False):
+            self.assertIn("check the screen", self.b._ask_line(RISKY))
 
     def test_yes_with_nothing_waiting_does_nothing(self):
         self.assertFalse(self.b._voice_control("yes"))
@@ -105,12 +162,57 @@ class Control(unittest.TestCase):
         self.assertTrue(self.b._voice_control("yes please"))
         self.assertTrue(wait_for(lambda: ("approve", "r7") in self.client.calls), self.client.calls)
 
-    def test_approvals_card_item_with_a_warning_tag_is_not_voice_approvable(self):
+    def test_approvals_card_item_with_a_warning_tag_needs_the_word_approve(self):
         self.b.approvals = {"online": True, "stopped": False, "running": [],
                             "pending": [{"id": "r8", "title": LOW, "warn": "deletes data", "affects": "", "agent": "x", "age": 1}]}
         self.b._voice_control("yes")
         time.sleep(0.1)
         self.assertNotIn(("approve", "r8"), self.client.calls)
+        self.b._voice_control("yes approve")
+        self.assertTrue(wait_for(lambda: ("approve", "r8") in self.client.calls), self.client.calls)
+
+    def test_approvals_card_command_is_refused_by_no_and_approved_by_approve(self):
+        self.b.approvals = {"online": True, "stopped": False, "running": [],
+                            "pending": [{"id": "r9", "title": RISKY, "warn": "", "affects": "", "agent": "x", "age": 1},
+                                        {"id": "r10", "title": LOW, "warn": "", "affects": "", "agent": "x", "age": 1}]}
+        self.b._voice_control("no")
+        self.assertTrue(wait_for(lambda: ("reject", "r9") in self.client.calls), self.client.calls)
+        self.b._voice_control("approve")
+        self.assertTrue(wait_for(lambda: ("approve", "r9") in self.client.calls), self.client.calls)   # the oldest again: the list has not been refreshed here
+        self.assertNotIn(("approve", "r10"), self.client.calls)
+
+    # ---- the mini window shows the question the voice answers
+    def test_snapshot_names_the_question_the_voice_answers(self):
+        self.assertIsNone(self.b.snapshot()["voice_ask"])
+        pid1, _, _ = self.ask(RISKY)
+        va = self.b.snapshot()["voice_ask"]
+        self.assertEqual((va["id"], va["via"], va["need"], va["n"]), (pid1, "answer", "approve", 1))
+        pid2, _, _ = self.ask(LOW)
+        va = self.b.snapshot()["voice_ask"]
+        self.assertEqual((va["id"], va["n"]), (pid1, 2), "the oldest first: that is the one 'approve' answers")
+        self.b._end_ask(pid1)
+        va = self.b.snapshot()["voice_ask"]
+        self.assertEqual((va["id"], va["need"]), (pid2, "yes"))
+        with mock.patch.object(core, "VOICE_APPROVE_RISKY", False):
+            self.b._end_ask(pid2)
+            self.ask(RISKY)
+            self.assertEqual(self.b.snapshot()["voice_ask"]["need"], "screen")
+
+    def test_snapshot_names_an_approvals_card_item(self):
+        self.b.approvals = {"online": True, "stopped": False, "running": [],
+                            "pending": [{"id": "r5", "title": RISKY, "warn": "runs a command", "affects": "", "agent": "HULK", "age": 1}]}
+        va = self.b.snapshot()["voice_ask"]
+        self.assertEqual((va["id"], va["via"], va["need"]), ("r5", "decide", "approve"))
+
+    def test_tapping_and_speaking_end_up_in_the_same_place(self):
+        # the mini card's buttons call the same functions as the lab's Approve / Deny
+        self.b.approvals = {"online": True, "stopped": False, "running": [],
+                            "pending": [{"id": "r6", "title": RISKY, "warn": "", "affects": "", "agent": "HULK", "age": 1}]}
+        self.b.decide("r6", True)
+        self.assertTrue(wait_for(lambda: ("approve", "r6") in self.client.calls), self.client.calls)
+        pid, ev, box = self.ask(RISKY)
+        self.b.answer(pid, False)
+        self.assertIs(box["ok"], False)
 
     # ---- stop / correction while busy
     def busy(self):
