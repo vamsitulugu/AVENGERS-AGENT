@@ -176,6 +176,17 @@ class TestClose(DeskBase):
         self.assertTrue(close_t("youtube", "website").startswith("Closed"))
 
 
+class TestTabFocus(DeskBase):
+    def test_no_focus_means_no_keypress(self):
+        self.windows[:] = [{"hwnd": 11, "title": "GitHub - Google Chrome", "proc": "chrome"}]
+        def refuse(h):
+            raise OSError("I could not bring that browser window to the front, so I pressed nothing")
+        *_, close_t, _s = self.tools(tab_closer=refuse)
+        r = close_t("github", "website")
+        self.assertTrue(r.startswith("ERROR: nothing was closed"), r)
+        self.assertEqual(len(self.windows), 1)
+
+
 class TestScreenMind(unittest.TestCase):
     WINS = [{"hwnd": 1, "title": "AVENGERS LAB", "proc": "electron"},
             {"hwnd": 2, "title": "report.docx - Word", "proc": "winword"},

@@ -359,13 +359,26 @@ def post_close(hwnd):
 
 
 def close_tab(hwnd):
-    """Bring one browser window to the front and close only its current tab (Ctrl+W)."""
+    """Close only the current tab of one browser window (Ctrl+W), but ONLY after Windows confirms that window really has focus.
+    If focus cannot be taken, nothing is pressed (the key would go to another window, like the AVENGERS app)."""
     import ctypes
     import pyautogui
     u32 = ctypes.windll.user32
-    u32.ShowWindow(int(hwnd), 9)
-    u32.SetForegroundWindow(int(hwnd))
-    time.sleep(0.4)
+    hwnd = int(hwnd)
+    u32.ShowWindow(hwnd, 9)
+    for attempt in range(4):
+        if attempt:                       # Windows blocks focus changes; a tap of Alt lets SetForegroundWindow through
+            u32.keybd_event(0x12, 0, 0, 0)
+            u32.keybd_event(0x12, 0, 2, 0)
+        u32.SetForegroundWindow(hwnd)
+        time.sleep(0.35)
+        if u32.GetForegroundWindow() == hwnd:
+            break
+    else:
+        raise OSError("I could not bring that browser window to the front, so I pressed nothing")
+    time.sleep(0.15)
+    if u32.GetForegroundWindow() != hwnd:
+        raise OSError("the browser lost focus, so I pressed nothing")
     pyautogui.hotkey("ctrl", "w")
 
 
@@ -538,8 +551,11 @@ def make_tools(core, roots_fn=None, trasher=None, opener=None, windows_fn=None, 
             risk = risk or "I only matched it by its window title"
         if risk and not core.confirm(f"Close {label} ({len(cand)} window{'s' if len(cand) != 1 else ''})? {risk}. Unsaved work may be lost."):
             return "DENIED by user."
-        for w in cand:
-            (tab_closer or close_tab)(w["hwnd"]) if as_tab else closer(w["hwnd"])
+        try:
+            for w in cand:
+                (tab_closer or close_tab)(w["hwnd"]) if as_tab else closer(w["hwnd"])
+        except OSError as e:
+            return f"ERROR: nothing was closed: {e}."
         left = []
         for _ in range(8):
             sleep(0.5)
