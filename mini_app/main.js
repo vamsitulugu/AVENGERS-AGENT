@@ -1,8 +1,8 @@
 // AVENGERS MINI: a small transparent window that floats above every app and shows the active hero (upper body) with live status.
 // The picture itself is lab/mini.html, served by avengers_lab.py; this file only provides the window: transparent, always on top,
 // never takes keyboard focus, click-through except on the hero and the card, draggable, hidden from screenshots (so the agent's
-// own screen reading does not see it).  Tray icon / Ctrl+Alt+M: Auto, Outside the lab, Hidden.
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, globalShortcut } = require('electron');
+// own screen reading does not see it).  Tray icon: Always show / Only while the team works.  The X on the card (or right-click > Close) closes it.
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -24,7 +24,7 @@ const posFile = () => path.join(app.getPath('userData'), 'position.json'), modeF
 const lockFile = () => path.join(app.getPath('userData'), 'lock.json');
 function loadLock() { try { locked = !!JSON.parse(fs.readFileSync(lockFile(), 'utf8')).locked; } catch (e) { /* first run */ } }
 function setLocked(v) { locked = !!v; try { fs.writeFileSync(lockFile(), JSON.stringify({ locked })); } catch (e) { /* ignore */ } log('locked ->', locked); if (win && !win.isDestroyed()) win.webContents.send('mini:lock', locked); buildTray(); }
-function loadMode() { try { const m = JSON.parse(fs.readFileSync(modeFile(), 'utf8')).mode; if (['auto', 'outside', 'hidden'].includes(m)) { mode = m; prevMode = m === 'hidden' ? 'outside' : m; } } catch (e) { /* first run */ } }
+function loadMode() { try { const m = JSON.parse(fs.readFileSync(modeFile(), 'utf8')).mode; if (['auto', 'outside'].includes(m)) { mode = m; prevMode = m; } } catch (e) { /* first run */ } }   // a saved 'hidden' from older versions is ignored: it always starts visible
 function startPosition() {
   const wa = screen.getPrimaryDisplay().workArea;
   let p = { x: wa.x + wa.width - W - 16, y: wa.y + wa.height - H + 8 };   // bottom-right corner
@@ -96,11 +96,11 @@ function buildTray() {
   if (!tray) {
     let icon = nativeImage.createFromPath(path.join(__dirname, '..', 'lab', 'logo.png'));
     icon = icon.isEmpty() ? nativeImage.createEmpty() : icon.resize({ width: 16, height: 16 });
-    tray = new Tray(icon); tray.setToolTip('AVENGERS MINI (Ctrl+Alt+M shows / hides)');
-    tray.on('click', () => setMode(mode === 'hidden' ? prevMode : 'hidden'));
+    tray = new Tray(icon); tray.setToolTip('AVENGERS MINI');
+    tray.on('click', () => tray.popUpContextMenu());
   }
   tray.setContextMenu(Menu.buildFromTemplate([
-    item('Always show when I am in another app', 'outside'), item('Only while the team works (30 s after)', 'auto'), item('Hidden', 'hidden'),
+    item('Always show when I am in another app', 'outside'), item('Only while the team works (30 s after)', 'auto'),
     { label: 'Fixed (lock position)', type: 'checkbox', checked: locked, click: (mi) => setLocked(mi.checked) },
     { type: 'separator' }, { label: 'Close the mini window', click: () => app.quit() },
   ]));
@@ -109,7 +109,7 @@ function buildTray() {
 const fromOurPage = (e) => !!e.senderFrame && e.senderFrame.url.startsWith(ORIGIN + '/');
 ipcMain.on('mini:ignore', (e, on) => { if (fromOurPage(e) && win && !win.isDestroyed()) win.setIgnoreMouseEvents(!!on, { forward: true }); });
 ipcMain.on('mini:active', (e, on) => { if (!fromOurPage(e)) return; active = !!on; if (on) lastActive = Date.now(); });
-ipcMain.on('mini:hide', (e) => { if (fromOurPage(e)) setMode('hidden'); });
+ipcMain.on('mini:close', (e) => { if (fromOurPage(e)) { log('closed from the X button'); app.quit(); } });
 ipcMain.on('mini:offline', (e) => { if (fromOurPage(e)) app.quit(); });
 ipcMain.on('mini:menu', (e) => {   // right-click on the hero or the card: native menu, so it works even though this window never takes focus
   if (!fromOurPage(e) || !win || win.isDestroyed()) return;
@@ -118,7 +118,7 @@ ipcMain.on('mini:menu', (e) => {   // right-click on the hero or the card: nativ
     { label: 'Slide (move anywhere)', type: 'radio', checked: !locked, click: () => setLocked(false) },
     { label: 'Fixed (lock here)', type: 'radio', checked: locked, click: () => setLocked(true) },
     { type: 'separator' },
-    { label: 'Close (Ctrl+Alt+M shows it again)', click: () => setMode('hidden') },
+    { label: 'Close the mini window', click: () => { log('closed from the menu'); app.quit(); } },
   ]).popup({ window: win });
 });
 ipcMain.on('mini:drag', (e, on) => {
@@ -130,14 +130,12 @@ ipcMain.on('mini:drag', (e, on) => {
   dragTimer = setInterval(() => { const c = screen.getCursorScreenPoint(); win.setBounds({ x: x0 + c.x - c0.x, y: y0 + c.y - c0.y, width: W, height: H }); }, 16);   // setBounds, not setPosition: keeps the size fixed on scaled screens
 });
 
-app.on('second-instance', () => { if (mode === 'hidden') setMode(prevMode); });
 app.whenReady().then(() => {
   loadMode(); loadLock(); log('started, mode =', mode, ' lab =', ORIGIN);
   createWindow();
   setInterval(apply, 400);   // before anything that could fail
   try { buildTray(); } catch (e) { log('tray failed:', e && e.message); }
   try { watchForeground(); } catch (e) { log('foreground watcher failed:', e && e.message); }
-  try { globalShortcut.register('Control+Alt+M', () => setMode(mode === 'hidden' ? prevMode : 'hidden')); } catch (e) { log('shortcut failed:', e && e.message); }
 });
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { globalShortcut.unregisterAll(); try { if (fg) fg.kill(); } catch (e) { /* gone already */ } });
+app.on('will-quit', () => { try { if (fg) fg.kill(); } catch (e) { /* gone already */ } });

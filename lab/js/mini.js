@@ -12,7 +12,7 @@ import { MAX_KEEP, currentAsk, progressOf, nextLikely, toDispose, createReaction
 // floating window above every app. It reads the same /api/state and /api/panel as the lab, so it always shows the hero who is working, acts out
 // what that hero says (mood, head, hands) and shows the live step. Same character code as the lab (anim.js arms, performer.js head and face).
 const $ = (id) => document.getElementById(id);
-const api = window.miniApi || { ignoreMouse() {}, drag() {}, activity() {}, hide() {}, offline() {}, menu() {}, onLock() {} };
+const api = window.miniApi || { ignoreMouse() {}, drag() {}, activity() {}, close() {}, offline() {}, menu() {}, onLock() {} };
 const post = (name, body) => fetch('/api/do/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).catch(() => {});
 const labelToId = Object.fromEntries(IDS.map((i) => [AGENT_META[i].label, i]));
 const FRAME = { hulk: 1.32, ironman: 1.05 };   // how much of the body fits the window (wide heroes need more room)
@@ -140,6 +140,7 @@ function paintCard() {
   const pr = $('prog'), bar = !!prog || (busy && !ask); pr.classList.toggle('on', bar); pr.classList.toggle('ind', bar && !prog); pr.firstElementChild.style.width = prog ? Math.round(prog.frac * 100) + '%' : '';
   $('dots').classList.toggle('on', busy); $('stop').classList.toggle('on', busy || speaking); $('mic').classList.toggle('on', /listen|hear/i.test(mic) || !!(panel.toggles && panel.toggles.talk));
 }
+$('x').onclick = () => api.close();
 $('stop').onclick = () => post('stopjob'); $('mic').onclick = () => post('mic');
 const answer = (ok) => { const a = shownAsk; if (!a || a.id === answeredId) return; answeredId = a.id; post(a.via, { id: a.id, ok }); lastBits = ''; };   // tap = same as saying "yes" / "approve" / "no"
 $('yes').onclick = () => answer(true); $('no').onclick = () => answer(false);
