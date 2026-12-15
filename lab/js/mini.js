@@ -126,9 +126,9 @@ function paintCard() {
   const id = (cur && cur.id) || wantId, label = AGENT_META[id].label, ag = (state.agents || {})[label] || {};
   const online = performance.now() - lastOk < 4000, busy = !!panel.busy, speaking = !!panel.speaking, mic = String(panel.mic || ''), approvals = ((panel.approvals && panel.approvals.pending) || []).length + (panel.prompts || []).length;
   const level = online ? stationView(state, id).level : 0, listening = /listen/i.test(mic) && !busy && !speaking;
+  const ask0 = currentAsk(panel), ask = ask0 && ask0.id !== answeredId ? ask0 : null, waiting = !!ask || (approvals > 0 && !ask0), prog = progressOf(state, busy);
   const stt = !online ? 'LAB OFFLINE' : waiting ? 'NEEDS YOUR OK' : speaking ? 'SPEAKING' : busy || level ? (level === 2 ? 'WORKING' : 'THINKING') : listening ? 'LISTENING' : 'STANDING BY';
   const cls = !online ? '' : speaking ? 'talk' : busy || level ? 'work' : listening ? 'listen' : '';
-  const ask0 = currentAsk(panel), ask = ask0 && ask0.id !== answeredId ? ask0 : null, waiting = !!ask || (approvals > 0 && !ask0), prog = progressOf(state, busy);
   shownAsk = ask;   // a click answers the question that is on the card, never a newer one
   const plan = String(panel.plan || '').replace(/^Plan:\s*/i, ''), step = ask ? '' : waiting ? 'Open AVENGERS LAB to answer.' : prog ? prog.text : (busy || level) ? (ag.detail || plan || '') : '';
   const recent = performance.now() - say.at < 45000 || speaking, text = recent && say.text ? String(say.text).replace(/^[A-Z_ ]+:\s*/, '') : '';
