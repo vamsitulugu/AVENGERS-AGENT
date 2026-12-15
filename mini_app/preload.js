@@ -5,5 +5,7 @@ contextBridge.exposeInMainWorld('miniApi', {
   drag: (on) => ipcRenderer.send('mini:drag', !!on),
   activity: (on) => ipcRenderer.send('mini:active', !!on),      // the team is working / talking right now
   hide: () => ipcRenderer.send('mini:hide'),
+  menu: () => ipcRenderer.send('mini:menu'),                      // right-click: the shell shows the native menu (Slide / Fixed / Close)
+  onLock: (cb) => ipcRenderer.on('mini:lock', (e, v) => cb(!!v)),   // the shell tells the page whether the window is locked
   offline: () => ipcRenderer.send('mini:offline'),               // the lab server is gone: close
 });

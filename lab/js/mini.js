@@ -11,7 +11,7 @@ import { AGENT_META, IDS, stationView } from './livestate.js';
 // floating window above every app. It reads the same /api/state and /api/panel as the lab, so it always shows the hero who is working, acts out
 // what that hero says (mood, head, hands) and shows the live step. Same character code as the lab (anim.js arms, performer.js head and face).
 const $ = (id) => document.getElementById(id);
-const api = window.miniApi || { ignoreMouse() {}, drag() {}, activity() {}, hide() {}, offline() {} };
+const api = window.miniApi || { ignoreMouse() {}, drag() {}, activity() {}, hide() {}, offline() {}, menu() {}, onLock() {} };
 const post = (name) => fetch('/api/do/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
 const labelToId = Object.fromEntries(IDS.map((i) => [AGENT_META[i].label, i]));
 const FRAME = { hulk: 1.32, ironman: 1.05 };   // how much of the body fits the window (wide heroes need more room)
@@ -119,21 +119,9 @@ function paintCard() {
 $('stop').onclick = () => post('stopjob'); $('mic').onclick = () => post('mic');
 
 // click-through: the window passes every click to the app underneath, except over the hero's body (not the empty background) and the card
-let over = false, dragging = false, locked = false, menuTimer = null; const menu = $('menu');
-try { locked = localStorage.getItem('miniLocked') === '1'; } catch (e) { /* not saved */ }
-function paintLock() { document.body.classList.toggle('locked', locked); $('m-slide').classList.toggle('sel', !locked); $('m-fixed').classList.toggle('sel', locked); }
-function setLocked(v) { locked = v; try { localStorage.setItem('miniLocked', v ? '1' : '0'); } catch (e) { /* not saved */ } paintLock(); closeMenu(); }
-function closeMenu() { clearTimeout(menuTimer); menu.classList.remove('on'); }
-function openMenu(x, y) {   // right-click menu: Slide / Fixed / Close
-  paintLock(); menu.classList.add('on'); clearTimeout(menuTimer);
-  menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px'; menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
-  over = true; api.ignoreMouse(false); menuTimer = setTimeout(closeMenu, 8000);
-}
-menu.addEventListener('mouseleave', () => { clearTimeout(menuTimer); menuTimer = setTimeout(closeMenu, 500); });
-menu.addEventListener('mouseenter', () => clearTimeout(menuTimer));
-$('m-slide').onclick = () => setLocked(false); $('m-fixed').onclick = () => setLocked(true); $('m-close').onclick = () => { closeMenu(); api.hide(); };
-addEventListener('contextmenu', (e) => { e.preventDefault(); if (over || (e.target.closest && e.target.closest('.ui'))) openMenu(e.clientX, e.clientY); });
-paintLock();
+let over = false, dragging = false, locked = false;   // locked = "Fixed" chosen in the right-click menu (the menu itself is native, made by mini_app/main.js)
+if (api.onLock) api.onLock((v) => { locked = !!v; document.body.classList.toggle('locked', locked); if (locked && dragging) { dragging = false; api.drag(false); } });
+addEventListener('contextmenu', (e) => { e.preventDefault(); if (over || (e.target.closest && e.target.closest('.ui'))) { dragging = false; if (api.menu) api.menu(); } });
 function interactiveAt(x, y) {
   const el = document.elementFromPoint(x, y); if (el && el.closest && el.closest('.ui') && el.id !== 'load') return true;
   try {
@@ -143,7 +131,7 @@ function interactiveAt(x, y) {
 }
 addEventListener('mousemove', (e) => { if (dragging) return; const on = interactiveAt(e.clientX, e.clientY); if (on !== over) { over = on; api.ignoreMouse(!on); } });
 document.addEventListener('mouseleave', () => { if (!dragging && over) { over = false; api.ignoreMouse(true); } });
-addEventListener('mousedown', (e) => { if (!(e.target.closest && e.target.closest('#menu'))) closeMenu(); if (!locked && e.button === 0 && over && !(e.target.closest && e.target.closest('button, #menu'))) { dragging = true; api.drag(true); } });
+addEventListener('mousedown', (e) => { if (!locked && e.button === 0 && over && !(e.target.closest && e.target.closest('button'))) { dragging = true; api.drag(true); } });
 addEventListener('mouseup', () => { if (dragging) { dragging = false; api.drag(false); } });
 addEventListener('blur', () => { if (dragging) { dragging = false; api.drag(false); } });
 

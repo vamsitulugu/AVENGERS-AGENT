@@ -29,14 +29,6 @@ button:hover{background:#243140}
 #dots.on{display:inline-flex}
 #dots u{width:6px;height:6px;border-radius:50%;background:#cfd6df;opacity:.35;animation:dot 1.1s ease-in-out infinite}
 #dots u:nth-child(2){animation-delay:.15s}#dots u:nth-child(3){animation-delay:.3s}
-#menu{display:none;min-width:190px;padding:5px;border-radius:12px;background:rgba(10,13,18,.95);border:1px solid color-mix(in srgb,var(--c,#2fd6ff) 55%,#0000);box-shadow:0 6px 24px #000a;z-index:5}
-#menu.on{display:block}
-#menu button{width:100%;justify-content:flex-start;background:none;border:0;padding:8px 10px;border-radius:8px;font-weight:500}
-#menu button:hover{background:#243140}
-#menu .ck{width:14px;display:inline-block;color:var(--c,#2fd6ff)}
-#menu .sel .ck::after{content:'¹3'}
-#menu hr{border:0;border-top:1px solid #33414f;margin:4px 2px}
-#m-close{color:#ffb4ba}
 #load{left:0;right:0;top:34%;text-align:center;font-size:13px;letter-spacing:.08em;color:#cfeeff;text-shadow:0 0 12px #000;pointer-events:none}
 #load.hide{display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -46,17 +38,11 @@ button:hover{background:#243140}
 <body>
 <canvas id="c"></canvas>
 <div id="load" class="ui hide"></div>
-<div id="menu" class="ui">
-  <button id="m-slide"><b class="ck"></b>Slide (move anywhere)</button>
-  <button id="m-fixed"><b class="ck"></b>Fixed (lock here)</button>
-  <hr>
-  <button id="m-close" title="Ctrl+Alt+M brings it back"><b class="ck"></b>Close</button>
-</div>
 <div id="card" class="ui">
   <div id="top"><span id="name">IRON MAN</span><span id="dots"><u></u><u></u><u></u></span><span id="state"><i></i><b id="stt">STANDING BY</b></span></div>
   <div id="step"></div>
   <div id="say"></div>
   <div id="row"><button id="stop"><i></i>Stop</button><button id="mic" title="Talk mode on / off">🎙 Mic</button></div>
 </div>
-<script type="module" src="js/mini.js?v=2"></script>
+<script type="module" src="js/mini.js?v=3"></script>
 </body></html>

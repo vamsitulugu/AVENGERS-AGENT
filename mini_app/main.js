@@ -16,11 +16,14 @@ const PORT = process.env.AVENGERS_LAB_PORT || '8765';
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const SCALE = Math.min(1.5, Math.max(0.3, parseFloat(process.env.AVENGERS_MINI_SCALE) || 0.6));   // 0.6 = 40% smaller than before (set AVENGERS_MINI_SCALE=1 for the old size)
 const W = Math.round(360 * SCALE), H = Math.round(500 * SCALE), LINGER_MS = 30000;
-let win = null, tray = null, mode = 'outside', prevMode = 'outside', labFront = false, active = false, lastActive = 0, dragTimer = null, fg = null;
+let locked = false, win = null, tray = null, mode = 'outside', prevMode = 'outside', labFront = false, active = false, lastActive = 0, dragTimer = null, fg = null;
 
 if (!app.requestSingleInstanceLock()) app.quit();   // a mini window is already running
 
 const posFile = () => path.join(app.getPath('userData'), 'position.json'), modeFile = () => path.join(app.getPath('userData'), 'mode.json');
+const lockFile = () => path.join(app.getPath('userData'), 'lock.json');
+function loadLock() { try { locked = !!JSON.parse(fs.readFileSync(lockFile(), 'utf8')).locked; } catch (e) { /* first run */ } }
+function setLocked(v) { locked = !!v; try { fs.writeFileSync(lockFile(), JSON.stringify({ locked })); } catch (e) { /* ignore */ } log('locked ->', locked); if (win && !win.isDestroyed()) win.webContents.send('mini:lock', locked); buildTray(); }
 function loadMode() { try { const m = JSON.parse(fs.readFileSync(modeFile(), 'utf8')).mode; if (['auto', 'outside', 'hidden'].includes(m)) { mode = m; prevMode = m === 'hidden' ? 'outside' : m; } } catch (e) { /* first run */ } }
 function startPosition() {
   const wa = screen.getPrimaryDisplay().workArea;
@@ -51,7 +54,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(ORIGIN + '/')) e.preventDefault(); });
   const load = () => { if (win && !win.isDestroyed()) win.loadURL(`${ORIGIN}/mini.html`).catch(() => setTimeout(load, 2000)); };
   win.webContents.on('did-fail-load', (e, code, desc) => { log('page failed to load:', code, desc); setTimeout(load, 2000); });
-  win.webContents.on('did-finish-load', () => { win.webContents.setZoomFactor(SCALE); log('page loaded', ORIGIN + '/mini.html', 'scale', SCALE); });   // zoom shrinks the hero and the card together
+  win.webContents.on('did-finish-load', () => { win.webContents.setZoomFactor(SCALE); win.webContents.send('mini:lock', locked); log('page loaded', ORIGIN + '/mini.html', 'scale', SCALE); });   // zoom shrinks the hero and the card together
   win.webContents.on('console-message', (e, level, msg) => { if (level >= 2) log('page', level === 3 ? 'ERROR' : 'warn', String(msg).slice(0, 300)); });
   load();
 }
@@ -98,6 +101,7 @@ function buildTray() {
   }
   tray.setContextMenu(Menu.buildFromTemplate([
     item('Always show when I am in another app', 'outside'), item('Only while the team works (30 s after)', 'auto'), item('Hidden', 'hidden'),
+    { label: 'Fixed (lock position)', type: 'checkbox', checked: locked, click: (mi) => setLocked(mi.checked) },
     { type: 'separator' }, { label: 'Close the mini window', click: () => app.quit() },
   ]));
 }
@@ -107,8 +111,19 @@ ipcMain.on('mini:ignore', (e, on) => { if (fromOurPage(e) && win && !win.isDestr
 ipcMain.on('mini:active', (e, on) => { if (!fromOurPage(e)) return; active = !!on; if (on) lastActive = Date.now(); });
 ipcMain.on('mini:hide', (e) => { if (fromOurPage(e)) setMode('hidden'); });
 ipcMain.on('mini:offline', (e) => { if (fromOurPage(e)) app.quit(); });
+ipcMain.on('mini:menu', (e) => {   // right-click on the hero or the card: native menu, so it works even though this window never takes focus
+  if (!fromOurPage(e) || !win || win.isDestroyed()) return;
+  win.setIgnoreMouseEvents(false);
+  Menu.buildFromTemplate([
+    { label: 'Slide (move anywhere)', type: 'radio', checked: !locked, click: () => setLocked(false) },
+    { label: 'Fixed (lock here)', type: 'radio', checked: locked, click: () => setLocked(true) },
+    { type: 'separator' },
+    { label: 'Close (Ctrl+Alt+M shows it again)', click: () => setMode('hidden') },
+  ]).popup({ window: win });
+});
 ipcMain.on('mini:drag', (e, on) => {
   if (!fromOurPage(e) || !win || win.isDestroyed()) return;
+  if (locked && on) return;
   clearInterval(dragTimer); dragTimer = null;
   if (!on) { const [x, y] = win.getPosition(); try { fs.writeFileSync(posFile(), JSON.stringify({ x, y, w: W, h: H })); } catch (err) { /* not important */ } return; }
   const c0 = screen.getCursorScreenPoint(), [x0, y0] = win.getPosition();
@@ -117,7 +132,7 @@ ipcMain.on('mini:drag', (e, on) => {
 
 app.on('second-instance', () => { if (mode === 'hidden') setMode(prevMode); });
 app.whenReady().then(() => {
-  loadMode(); log('started, mode =', mode, ' lab =', ORIGIN);
+  loadMode(); loadLock(); log('started, mode =', mode, ' lab =', ORIGIN);
   createWindow();
   setInterval(apply, 400);   // before anything that could fail
   try { buildTray(); } catch (e) { log('tray failed:', e && e.message); }
