@@ -362,6 +362,52 @@ def _synth_file(text, label, telugu=False):
     return _edge_file(text, *EN_EDGE.get(label, EN_EDGE["CHAT"]))
 
 
+def _synth_cached(text, label, telugu=False):
+    """Same as _synth_file, but a short line that was spoken before (\"Iron Man here. What do you need?\") is copied from a cache instead of
+    being made again. The first time costs the same; every later time starts at once. AVENGERS_TTS_CACHE=0 turns it off."""
+    if telugu or len(text) > 90 or os.environ.get("AVENGERS_TTS_CACHE", "1") == "0":
+        return _synth_file(text, label, telugu)
+    import hashlib
+    import shutil
+    folder = os.path.join(tempfile.gettempdir(), "avengers_tts_cache")
+    key = hashlib.sha1(f"{label}|{text}|{KOKORO.get(label)}|{EN_EDGE.get(label)}".encode("utf8")).hexdigest()[:24]
+    try:
+        os.makedirs(folder, exist_ok=True)
+        for ext in (".wav", ".mp3"):
+            hit = os.path.join(folder, key + ext)
+            if os.path.exists(hit) and os.path.getsize(hit) > 0:
+                fd, path = tempfile.mkstemp(suffix=ext)   # the player deletes its file after playing, so it gets a copy
+                os.close(fd)
+                shutil.copyfile(hit, path)
+                return path
+    except OSError:
+        pass
+    path = _synth_file(text, label, telugu)
+    try:
+        shutil.copyfile(path, os.path.join(folder, key + os.path.splitext(path)[1]))
+    except OSError:
+        pass
+    return path
+
+
+def warm_phrases(pairs):
+    """Make the audio for lines the heroes say all the time (their greetings), in the background, so the first \"Iron Man.\" is already instant.
+    pairs = [(label, text), ...]. Runs through the same cleaning and splitting as real speech, so the cache keys match."""
+    if FAST or LANG.startswith("te"):
+        return
+    for label, text in pairs:
+        try:
+            for chunk in split_sentences(clean_for_speech(say_naturally(text)), min_len=16):
+                path = _synth_cached(chunk, label)
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        except Exception as e:
+            _warn(f"could not prepare a greeting ({type(e).__name__}: {e})")
+            return
+
+
 # ------------------------------------------------------------------ playback
 _PS_SCRIPT = r"""
 Add-Type -AssemblyName presentationCore
@@ -674,7 +720,7 @@ def speak_as(label, text, fallback=None, telugu_text=None):
                     tt = to_telugu(c)
                     if tt:
                         say, is_te = tt, True      # else: the English line is read by the English voice
-                q.put((c, _synth_file(say, label, telugu=is_te)))
+                q.put((c, _synth_cached(say, label, telugu=is_te)))
             except Exception as e:
                 _warn(f"voice failed ({type(e).__name__}: {e}). Using the plain Windows voice. "
                       "Check your internet / VPN.")
@@ -810,6 +856,18 @@ def brief(text, limit=None):
     return out
 
 
+def _speak_ai_on():
+    """Does the hero use the model to put what happened into his own words? That is one more model call before he can speak.
+    AVENGERS_SPEAK_AI=1 always, 0 never. Default (auto): only when a small fast model is set (AVENGERS_FAST_MODEL), because with only the big
+    model that extra call can add 5 to 20 seconds. Without it he says a short ready-made line built from what really happened."""
+    v = os.environ.get("AVENGERS_SPEAK_AI", "auto").strip().lower()
+    if v in ("0", "off", "no"):
+        return False
+    if v in ("1", "on", "yes"):
+        return True
+    return bool(os.environ.get("AVENGERS_FAST_MODEL", "").strip())
+
+
 def short_spoken(label, user_text, reply, ok, call_model):
     """What the hero SAYS for a long answer: 'Yes boss, ... <the result in one simple sentence>. Details are on your screen.'
     Short answers are read as they are. The model writes the summary; if it is slow or off-topic, the first sentence is used."""
@@ -818,7 +876,7 @@ def short_spoken(label, user_text, reply, ok, call_model):
         return clean
     tail = " The full answer is on your screen."
     fallback = ("Yes boss, done. " if ok else "Sorry boss, that did not work. ") + brief(clean, SPEAK_SHORT - 30) + tail
-    if os.environ.get("AVENGERS_SPEAK_AI", "1") == "0":
+    if not _speak_ai_on():
         return fallback
     sysmsg = (f"You are {NAMES.get(label, NAMES['CHAT'])}. You are talking OUT LOUD to your boss. "
               + ("It worked, so start with 'Yes boss'. " if ok else "It did not work, so start with 'Sorry boss'. ")
@@ -837,6 +895,8 @@ def persona_line(label, user_text, result, ok, call_model, acked=False, tools=()
     result = brief(result)
     fallback = (f"{HELLO.get(label, 'Hi boss.')} " if not acked else "") + (result if ok else "That did not work. " + result)
     fallback = fallback.strip() + " " + ASK.get(label, "What next?")
+    if not _speak_ai_on():
+        return fallback
     sysmsg = (f"You are {NAMES.get(label, NAMES['CHAT'])}. You are talking OUT LOUD to your boss. Reply in 1 or 2 SHORT spoken sentences, "
               "in character, plain words, no emojis, no markdown, no lists. "
               + ("You already said hi and that you started, so do not greet again. " if acked else "Start with a quick hello to the boss. ")

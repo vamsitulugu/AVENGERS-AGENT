@@ -1130,7 +1130,28 @@ def route(text):
 _FAST_WARNED = False
 
 
+TIMING = os.environ.get("AVENGERS_TIMING", "1") != "0"   # print how long every model call and every request took (set AVENGERS_TIMING=0 to hide)
+_T = {"calls": 0, "secs": 0.0}
+
+
+def _note_timing(j, secs):
+    """One dim line per model call: how long, how big the prompt was, how fast it wrote. Shows where a slow answer loses its time."""
+    _T["calls"] += 1
+    _T["secs"] += secs
+    if not TIMING:
+        return
+    try:
+        pe, ev = int(j.get("prompt_eval_count") or 0), int(j.get("eval_count") or 0)
+        ed, ld = (j.get("eval_duration") or 0) / 1e9, (j.get("load_duration") or 0) / 1e9
+        rate = f" ({ev / ed:.0f} tokens/s)" if ed > 0 and ev else ""
+        load = f", loading the model took {ld:.1f}s" if ld >= 1 else ""
+        print(f"  [time] model call {secs:.1f}s: prompt {pe} tokens, wrote {ev} tokens{rate}{load}")
+    except Exception:
+        pass
+
+
 def call_model(messages, tools=None, temp=0, opts=None, model=None):
+    t_call = time.time()
     payload = {"model": model or MODEL, "messages": messages, "stream": False,
                "keep_alive": "30m", "options": {"temperature": temp, **(opts or {})}}
     if tools:
@@ -1152,7 +1173,9 @@ def call_model(messages, tools=None, temp=0, opts=None, model=None):
         payload["model"] = MODEL
         r = requests.post(OLLAMA_CHAT, json=payload, timeout=300)
     r.raise_for_status()
-    return r.json()["message"]
+    j = r.json()
+    _note_timing(j, time.time() - t_call)
+    return j["message"]
 
 
 def _fast_call(messages, temp=0.7, opts=None):
@@ -1347,11 +1370,34 @@ def _confirm_pending(text, chat_log):
     return True
 
 
+_QUICK_HI = re.compile(r"^\W*(?:hi+|hello|hey|hey there|hi there|hello there|yo)(?:\s+(?:boss|team|everyone|avengers))?\W*$", re.I)
+_QUICK_THANKS = re.compile(r"^\W*(?:thanks|thank you|thanks a lot|thank you (?:so much|very much))\W*$", re.I)
+_QUICK_HOW = re.compile(r"^\W*how are you(?: doing)?(?: today)?\W*$", re.I)
+
+
+def quick_reply(label, text):
+    """A ready answer for the plainest small talk, so greeting a hero is instant instead of waiting for a model call. None = let the model answer."""
+    if os.environ.get("AVENGERS_QUICK_REPLIES", "1") == "0":
+        return None
+    who = SPECIALISTS.get(label, {}).get("title", "")
+    here = f"{who} here" if label != "CHAT" and who else "I am listening"
+    if _QUICK_HI.match(text):
+        return f"Hi boss, {here}. What do you need?"
+    if _QUICK_THANKS.match(text):
+        return "Anytime, boss."
+    if _QUICK_HOW.match(text):
+        return "All systems ready, boss. What do you need?"
+    return None
+
+
 def chat_as(label, user_text, chat_log):
     """The hero just talks (one short model call, no tools, nothing is run on the computer)."""
     spec = SPECIALISTS[label]
     if YES_RE.match(user_text):
         return present(label, "talking, no tools", user_text, "Yes to what, boss? Tell me what you want me to do.", [], chat_log)
+    quick = quick_reply(label, user_text)
+    if quick:   # "hi", "thanks", "how are you": answered at once, no model call (set AVENGERS_QUICK_REPLIES=0 to let the model answer)
+        return present(label, "talking, no tools", user_text, quick, [], chat_log)
     emit("thinking", label=label)
     sysmsg = (f"{spec['role']} Right now you are only TALKING to your boss out loud. Reply in 1 or 2 short, plain sentences, "
               "in character, no markdown. Do not claim to have done anything. If the boss wants help, ask what exactly to do "
@@ -2545,6 +2591,8 @@ def run_request(text, chat_log, forced=None):
     """Route and answer one request (shared by typing, voice, the window and plans)."""
     global LAST_OK
     LAST_OK = False
+    _t_req = time.time()
+    _T["calls"], _T["secs"] = 0, 0.0
     emit("request", label=None)
     text = understand_tenglish(text)
     from team.mishear import fix_misheard
@@ -2567,7 +2615,7 @@ def run_request(text, chat_log, forced=None):
                     say(addr, msg)
                 global FOLLOWUP
                 FOLLOWUP = (addr, time.time())   # you called him by name: he stays on the line for your next sentence
-                time.sleep(0.8)
+                time.sleep(0.15)
                 LAST_OK = True
                 emit("idle")
                 return
@@ -2674,6 +2722,8 @@ def run_request(text, chat_log, forced=None):
         print(f"ERROR: {type(e).__name__}: {e}")
     finally:
         emit("idle")
+        if TIMING:
+            print(f"  [time] this request took {time.time() - _t_req:.1f}s in total, speech included ({_T['calls']} model calls, {_T['secs']:.1f}s in the model)")
         if len(chat_log) > 10:
             del chat_log[:-10]
 

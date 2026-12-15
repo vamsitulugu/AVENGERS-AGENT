@@ -220,6 +220,7 @@ class Backend:
         threading.Thread(target=self._ollama_watch, daemon=True, name="lab-ollama").start()
         threading.Thread(target=self._start_service, daemon=True, name="lab-service").start()
         threading.Thread(target=self._preload_speech, daemon=True, name="lab-speech").start()
+        threading.Thread(target=self._warm_brain, daemon=True, name="lab-warm").start()
         self.ready = True
         print(f"AVENGERS Core v{self.version}  |  model: {self.model}  |  type /help for commands")
         print("Ask in plain words, or use the mic button. Click a hero to force that specialist.")
@@ -252,6 +253,40 @@ class Backend:
         except Exception:
             pass  # the mic button reports the problem
         self._bump()  # the scan screen shows "Speech model ready"
+
+    def _warm_brain(self):
+        """Load the language model into memory right now. A cold 7B model needs 10 to 30 seconds for its FIRST answer, and that wait used to land on
+        your first "hi". Then check that it fits on the graphics card: a model that is partly on the CPU answers 3 to 5 times slower.
+        Afterwards, prepare the heroes' greeting voices so calling a hero by name answers at once."""
+        core = self._m.core
+        try:
+            core.call_model([{"role": "user", "content": "hi"}], None, temp=0, opts={"num_predict": 1})
+            self.note("  (language model is loaded and ready)")
+        except Exception as e:
+            self.note(f"  (could not warm up the language model: {type(e).__name__})")
+            return
+        try:
+            import requests
+            for mm in requests.get(core.OLLAMA_BASE + "/api/ps", timeout=5).json().get("models", []):
+                size, vram = mm.get("size") or 0, mm.get("size_vram") or 0
+                if size and vram < 0.9 * size and core.MODEL.split(":")[0] in (mm.get("name") or ""):
+                    on_gpu = round(100 * vram / size)
+                    self.note(f"  WARNING: {core.MODEL} runs {100 - on_gpu}% on the CPU, only {on_gpu}% fits on the graphics card, so every answer is slow.\n"
+                              "  Faster: lower num_ctx in the Modelfile (12288 to 8192), start Ollama with OLLAMA_FLASH_ATTENTION=1 and "
+                              "OLLAMA_KV_CACHE_TYPE=q8_0, or close apps that use the graphics card.", "bad")
+        except Exception:
+            pass
+        try:
+            time.sleep(6)   # let the speech model finish loading first
+            import avengers_voice
+            pairs = []
+            for lb, spec in core.SPECIALISTS.items():
+                t = spec["title"]
+                pairs.append((lb, f"{t} here. What do you need?" if lb != "CHAT" else "I am listening. What do you need?"))
+                pairs.append((lb, f"Hi boss, {t} here. What do you need?" if lb != "CHAT" else "Hi boss, I am listening. What do you need?"))
+            avengers_voice.warm_phrases(pairs)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ agent events -> characters + plan line
     def _hook(self, kind, info):
