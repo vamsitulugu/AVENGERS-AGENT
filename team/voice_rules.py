@@ -165,8 +165,10 @@ def handle(text):
                "", t, flags=re.I)
     low = re.sub(r"[,.!?]", "", t.lower()).strip()
     if PENDING and time.time() - PENDING["time"] < EXPIRY:
-        if re.fullmatch(r"(?:yes|yeah)(?: boss)?(?: (?:you can|you may|please|go ahead and))* (?:remove|delete)"
-                        r"(?: (?:it|that|this|the))?(?: (?:folder|file))?", low):
+        if (re.fullmatch(r"(?:yes|yeah)(?: boss)?(?: (?:you can|you may|please|go ahead and))* (?:remove|delete)"
+                         r"(?: (?:it|that|this|the))?(?: (?:folder|file))?", low)
+                or re.fullmatch(r"(?:(?:yes|yeah|yep|ok|okay|sure|please|boss) ?)*(?:go ahead|do it|do that|proceed|approve|remove|delete)?(?: (?:it|that|this|now|please|boss))*", low) and low
+                or re.fullmatch(r"(?:remove|delete) (?:it|that|this)(?: (?:please|now|boss))?", low)):
             return "SAY", decide(PENDING["id"], True)
         if re.match(r"(?:no|cancel|don'?t|do not|keep it|stop)\b", low):
             return "SAY", decide(PENDING["id"], False)

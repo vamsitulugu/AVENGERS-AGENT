@@ -246,6 +246,13 @@ def start_mini():
     if not os.path.isfile(exe):
         print("  [floating hero: not installed yet - run install_mini.ps1 once]")
         return
+    try:   # an older mini window (old code) would keep running and make the new one quit: stop it first
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*mini_app*electron*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+                       timeout=15, capture_output=True)
+        time.sleep(1)
+    except Exception:
+        pass
     try:
         MINI_PROC = subprocess.Popen([exe, MINI_DIR], cwd=MINI_DIR, env={**os.environ, "AVENGERS_LAB_PORT": str(PORT)})
         print(f"  [floating hero started (log: {os.path.join(os.environ.get('TEMP', '.'), 'avengers_mini.log')})]")

@@ -12,6 +12,7 @@ Pure logic, no microphone and no model, so all of it is unit-tested.
   is_echo(heard, recent_lines)   True when the phrase is just a hero's own voice coming back into the mic
   CANCEL                         the flag the Brain / specialist / plan loops check between steps
 """
+import os
 import re
 import threading
 import time
@@ -33,6 +34,11 @@ _NO = re.compile(r"^\W*(?:no|nope|nah|stop|cancel|deny|denied|reject|don'?t|do n
 # a RISKY request needs the explicit word: "approve", "yes approve", "yes, I approve it", "confirm". A bare "yes" / "ok" is not enough.
 _APPROVE = re.compile(r"^\W*(?:(?:yes|yeah|yep|yup|sure|ok|okay|please)\W+)*(?:i\s+)?(?:approve|approved|confirm|confirmed|allow)"
                       r"(?:\W+(?:it|this|that|please|request|now))*\W*$", re.I)
+# Phase 42: by default a risky request can ALSO be approved with natural short phrases: "yes", "yes remove it", "yes delete", "yes do it", "do it",
+# "go ahead", "remove it". The whole sentence must be just that. AVENGERS_VOICE_APPROVE_STRICT=1 brings back the rule that only "approve" counts.
+STRICT = os.environ.get("AVENGERS_VOICE_APPROVE_STRICT", "0") == "1"
+_YES_LOOSE = re.compile(r"^\W*(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|boss)\W+)*(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|do that|proceed|continue|approve|approved|allow|confirm|remove|delete|run)"
+                        r"(?:\W+(?:it|that|this|please|now|boss|go ahead|do it|the (?:folder|file|command)|folder|file|command|approve|yes))*\W*$", re.I)
 _EMERGENCY = re.compile(r"\b(emergency stop|stop everything|kill switch|kill everything|freeze everything|panic)\b", re.I)
 _STOP_WORDS = (r"(?:stop(?: (?:that|it|this|talking|speaking|working|typing|writing|the (?:task|job)|doing (?:that|this|it)|what you(?:'?re| are) doing))?|"
                r"cancel(?: (?:that|it|this|the (?:task|job)))?|abort|wait|hold on|hang on|never ?mind|enough|quiet|that'?s wrong|not that|wrong)")
@@ -72,7 +78,7 @@ def classify(text, busy=False, speaking=False, pending_voice_ok=0, pending=0, pe
     if pending_voice_ok or pending_strong or pending:   # a permission question is waiting
         if pending_voice_ok and _YES.match(text):
             return "approve", None
-        if pending_strong and _APPROVE.match(text):
+        if pending_strong and (_APPROVE.match(text) or (not STRICT and _YES_LOOSE.match(text))):
             return "approve", None
         if _NO.match(text):
             return "deny", None

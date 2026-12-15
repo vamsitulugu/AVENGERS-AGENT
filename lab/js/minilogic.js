@@ -6,7 +6,7 @@ export const MAX_KEEP = 3;   // heroes kept in memory at once: the one on screen
 // ---------------------------------------------------------------- the permission question on the card
 const HINT = {
   yes: 'Say "yes" or "no", or tap a button',
-  approve: 'Risky: say "approve" or "no", or tap a button',
+  approve: 'Risky: say "yes" / "approve" or "no", or tap a button',
   screen: 'Tap a button, or say "no"',
 };
 // The backend names the question a spoken answer is for (the oldest one, panel.voice_ask); the card shows exactly that one.

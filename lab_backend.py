@@ -902,7 +902,7 @@ class Backend:
             if ok_re and ok_re.match(msg) and "Warning:" not in msg and not tags:
                 return f"{msg.strip().splitlines()[0][:120]}. Say yes or no."
             if getattr(core, "VOICE_APPROVE_RISKY", True):
-                return f"{self._spoken_request(msg, tags)} Say approve, or no."
+                return f"{self._spoken_request(msg, tags)} " + ("Say approve, or no." if interrupt.STRICT else "Say yes, or no.")
         return "I need your permission. Please check the screen."
 
     @staticmethod

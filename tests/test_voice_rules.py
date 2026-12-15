@@ -25,10 +25,18 @@ class VoiceRules(unittest.TestCase):
 
     def test_delete_needs_a_clear_yes(self):
         vr.handle("can you please delete the folder old stuff")
-        vr.handle("yes")
+        vr.handle("what time is it")
         self.assertEqual(self.removed, [])
         vr.handle("Yes, you can remove that.")
         self.assertEqual(self.removed, [self.dir / "old stuff"])
+
+    def test_natural_yes_phrases_remove_it(self):
+        for phrase in ("yes", "Remove it.", "yes do it", "okay go ahead"):
+            self.removed.clear()
+            vr.handle("can you please delete the folder old stuff")
+            vr.handle(phrase)
+            self.assertEqual(self.removed, [self.dir / "old stuff"], phrase)
+            (self.dir / "old stuff").mkdir(exist_ok=True)
 
     def test_no_or_other_speech_keeps_it(self):
         for answer in ("no",):

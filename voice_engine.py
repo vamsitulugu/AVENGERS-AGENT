@@ -153,7 +153,7 @@ class Transcriber:
         lang = self.detect(audio) if mode == "auto" else mode
         prompt = te.TE_PROMPT if lang == "te" else core.WHISPER_HINT
         use_vad = os.environ.get("AVENGERS_VAD", "1") != "0"
-        kw = dict(language=lang, beam_size=1, condition_on_previous_text=False, initial_prompt=prompt, temperature=0.0)
+        kw = dict(language=lang, beam_size=int(os.environ.get("AVENGERS_STT_BEAM", "4")), condition_on_previous_text=False, initial_prompt=prompt, temperature=0.0)
         try:
             segs, _ = self.load().transcribe(audio, vad_filter=use_vad, vad_parameters={"min_silence_duration_ms": 300}, **kw)
             segs = list(segs)

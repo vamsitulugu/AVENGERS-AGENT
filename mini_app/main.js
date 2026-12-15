@@ -36,6 +36,7 @@ function startPosition() {
   return p;
 }
 
+function win0Cache() { require('electron').session.defaultSession.clearCache().catch(() => {}); }   // never show an old copy of the mini page
 function createWindow() {
   const p = startPosition();
   win = new BrowserWindow({
@@ -52,7 +53,7 @@ function createWindow() {
   win.setIgnoreMouseEvents(true, { forward: true });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(ORIGIN + '/')) e.preventDefault(); });
-  const load = () => { if (win && !win.isDestroyed()) win.loadURL(`${ORIGIN}/mini.html`).catch(() => setTimeout(load, 2000)); };
+  const load = () => { if (win && !win.isDestroyed()) win.loadURL(`${ORIGIN}/mini.html?t=${Date.now()}`).catch(() => setTimeout(load, 2000)); };
   win.webContents.on('did-fail-load', (e, code, desc) => { log('page failed to load:', code, desc); setTimeout(load, 2000); });
   win.webContents.on('did-finish-load', () => { win.webContents.setZoomFactor(SCALE); win.webContents.send('mini:lock', locked); log('page loaded', ORIGIN + '/mini.html', 'scale', SCALE); });   // zoom shrinks the hero and the card together
   win.webContents.on('console-message', (e, level, msg) => { if (level >= 2) log('page', level === 3 ? 'ERROR' : 'warn', String(msg).slice(0, 300)); });
@@ -109,7 +110,7 @@ function buildTray() {
 const fromOurPage = (e) => !!e.senderFrame && e.senderFrame.url.startsWith(ORIGIN + '/');
 ipcMain.on('mini:ignore', (e, on) => { if (fromOurPage(e) && win && !win.isDestroyed()) win.setIgnoreMouseEvents(!!on, { forward: true }); });
 ipcMain.on('mini:active', (e, on) => { if (!fromOurPage(e)) return; active = !!on; if (on) lastActive = Date.now(); });
-ipcMain.on('mini:close', (e) => { if (fromOurPage(e)) { log('closed from the X button'); app.quit(); } });
+ipcMain.on('mini:close', (e) => { log('close clicked, from our page =', fromOurPage(e)); if (fromOurPage(e)) { log('closed from the X button'); app.quit(); } });
 ipcMain.on('mini:offline', (e) => { if (fromOurPage(e)) app.quit(); });
 ipcMain.on('mini:menu', (e) => {   // right-click on the hero or the card: native menu, so it works even though this window never takes focus
   if (!fromOurPage(e) || !win || win.isDestroyed()) return;
@@ -123,6 +124,7 @@ ipcMain.on('mini:menu', (e) => {   // right-click on the hero or the card: nativ
 });
 ipcMain.on('mini:drag', (e, on) => {
   if (!fromOurPage(e) || !win || win.isDestroyed()) return;
+  log('drag', on ? 'start' : 'end', 'locked =', locked);
   if (locked && on) return;
   clearInterval(dragTimer); dragTimer = null;
   if (!on) { const [x, y] = win.getPosition(); try { fs.writeFileSync(posFile(), JSON.stringify({ x, y, w: W, h: H })); } catch (err) { /* not important */ } return; }
@@ -131,7 +133,8 @@ ipcMain.on('mini:drag', (e, on) => {
 });
 
 app.whenReady().then(() => {
-  loadMode(); loadLock(); log('started, mode =', mode, ' lab =', ORIGIN);
+  loadMode(); locked = false; log('started, mode =', mode, 'locked =', locked, ' lab =', ORIGIN);   // always starts in Slide mode: a saved "Fixed" made dragging look broken
+  try { win0Cache(); } catch (e) { /* ignore */ }
   createWindow();
   setInterval(apply, 400);   // before anything that could fail
   try { buildTray(); } catch (e) { log('tray failed:', e && e.message); }

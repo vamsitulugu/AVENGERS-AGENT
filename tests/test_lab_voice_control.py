@@ -53,7 +53,7 @@ class Control(unittest.TestCase):
         m = SimpleNamespace(core=core, voice_engine=voice_engine, client=self.client, voice_rules=voice_rules)
         self.b = lab_backend.Backend(LabState(), modules=m)
         self.b.ready = True
-        self.patches = [mock.patch.object(core, "say", lambda *a, **k: None), mock.patch.object(core, "log", lambda *a, **k: None)]
+        self.patches = [mock.patch.object(interrupt, "STRICT", True), mock.patch.object(core, "say", lambda *a, **k: None), mock.patch.object(core, "log", lambda *a, **k: None)]
         for p in self.patches:
             p.start()
 
@@ -321,3 +321,19 @@ class CoreStops(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LooseApproval(unittest.TestCase):
+    """Phase 42: by default a risky request is approved by natural short phrases too (yes, yes remove it, yes do it)."""
+    def test_natural_phrases_approve_a_risky_question(self):
+        with mock.patch.object(interrupt, "STRICT", False):
+            for t in ("yes", "Yes, remove it.", "yes delete", "Yes do it", "do it", "Remove it.", "okay go ahead", "yes approve"):
+                self.assertEqual(interrupt.classify(t, pending=1, pending_strong=1)[0], "approve", t)
+            for t in ("what is the weather", "delete the folder test", "maybe"):
+                self.assertIsNone(interrupt.classify(t, pending=1, pending_strong=1)[0], t)
+            self.assertEqual(interrupt.classify("no", pending=1, pending_strong=1)[0], "deny")
+
+    def test_strict_mode_still_needs_approve(self):
+        with mock.patch.object(interrupt, "STRICT", True):
+            self.assertIsNone(interrupt.classify("yes do it", pending=1, pending_strong=1)[0])
+            self.assertEqual(interrupt.classify("yes approve", pending=1, pending_strong=1)[0], "approve")
