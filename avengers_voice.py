@@ -28,14 +28,38 @@ LANG = os.environ.get("AVENGERS_VOICE_LANG", "en").lower()
 # ------------------------------------------------------------------ English voices (Kokoro)
 # label -> (kokoro voice, speed).  a* = American, b* = British; m = male, f = female.
 # Change a voice here and restart: the whole list is at https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md
-KOKORO = {
-    "IRON_MAN":    ("am_michael", 1.08),   # confident, quick, a little cocky
-    "CAPTAIN":     ("am_fenrir",  0.97),   # steady, calm leader
-    "SPIDER_MAN":  ("am_puck",    1.15),   # young, bright, fast
-    "HULK":        ("bm_george",  0.82),   # deep and slow
-    "BLACK_WIDOW": ("af_nicole",  1.00),   # cool, low, precise
-    "CHAT":        ("af_heart",   1.05),   # the Core assistant: warm, clearest voice in the set
+# Each hero = a blend of Kokoro voices + speed + pitch (semitones, negative = deeper) + grit (0..1, a little growl)
+# + optional gain (volume, 1.0 = normal, 0.7 = quieter).
+# These are character voices (type, age, attitude), not imitations of any actor.  Tune them without touching code:
+# put overrides in avengers_voices.json next to this file, e.g.  {"HULK": {"voices": {"bm_george": 1.0}, "pitch": -5}}
+# and audition with:  python voice_test.py HULK
+PROFILES = {
+    "IRON_MAN":    {"voices": {"bm_fable": 0.6, "bm_george": 0.4},   "speed": 0.98, "pitch": -1.5, "grit": 0.0},   # deep, wise British narrator (like the "Cornelius" voice)
+    "CAPTAIN":     {"voices": {"am_fenrir": 0.6, "am_onyx": 0.4},    "speed": 0.96, "pitch": -0.5, "grit": 0.0},   # steady, deep, calm leader
+    "SPIDER_MAN":  {"voices": {"am_liam": 1.0},                      "speed": 0.95, "pitch": 1.0,  "grit": 0.0, "gain": 0.7},   # dry, flat, young and a little tired (like the "Cavendish" voice)
+    "HULK":        {"voices": {"bm_george": 0.5, "bm_lewis": 0.5},   "speed": 0.85, "pitch": -4.0, "grit": 0.35},  # huge, slow, rough
+    "BLACK_WIDOW": {"voices": {"af_nicole": 0.7, "af_bella": 0.3},   "speed": 0.98, "pitch": -0.5, "grit": 0.0},   # cool, low, precise
+    "CHAT":        {"voices": {"am_adam": 0.6, "am_echo": 0.4},     "speed": 1.00, "pitch": -0.5, "grit": 0.0},   # the Core assistant: a good, clear male voice
 }
+
+
+def _load_profile_overrides():
+    """avengers_voices.json (optional): {"HULK": {"voices": {...}, "speed": .., "pitch": .., "grit": ..}} changes only what it names."""
+    try:
+        import json
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "avengers_voices.json"), encoding="utf-8") as f:
+            for label, o in json.load(f).items():
+                if label in PROFILES and isinstance(o, dict):
+                    PROFILES[label].update({k: o[k] for k in ("voices", "speed", "pitch", "grit", "gain") if k in o})
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"  [voice] avengers_voices.json ignored ({type(e).__name__}: {e})")
+
+
+_load_profile_overrides()
+# label -> (main voice, speed): the old table, still used to decide which language pack to load
+KOKORO = {k: (next(iter(v["voices"])), v["speed"]) for k, v in PROFILES.items()}
 
 # English fallback if Kokoro is missing: label -> (edge voice, pitch, rate)
 EN_EDGE = {
@@ -132,25 +156,86 @@ def _get_pipe(lang_code):
         return _PIPES[lang_code]
 
 
-def _kokoro_synth(text, label, path):
+_VOICE_CACHE = {}
+
+
+def _voice_pack(pipe, voices):
+    """One voice name, or a weighted blend of several (same accent family), as something KPipeline accepts."""
+    names = tuple(sorted(voices.items()))
+    if len(names) == 1:
+        return names[0][0]
+    if names in _VOICE_CACHE:
+        return _VOICE_CACHE[names]
+    try:
+        total = float(sum(w for _, w in names)) or 1.0
+        pack = None
+        for n, w in names:
+            t = pipe.load_single_voice(n) * (w / total)
+            pack = t if pack is None else pack + t
+        _VOICE_CACHE[names] = pack
+        return pack
+    except Exception as e:                       # older kokoro: plain equal blend, or just the first voice
+        _warn(f"voice blend not available ({type(e).__name__}); using the main voice only.")
+        _VOICE_CACHE[names] = names[0][0]
+        return names[0][0]
+
+
+def shape_audio(a, pitch=0.0, grit=0.0, sr=SAMPLE_RATE):
+    """pitch: semitones (negative = deeper, also a bigger-sounding body). grit: 0..1 soft-clip growl. Same length ratio as set by caller."""
     import numpy as np
-    import soundfile
-    voice, speed = KOKORO.get(label, KOKORO["CHAT"])
-    pipe = _get_pipe(voice[0])
+    a = np.asarray(a, dtype="float32")
+    if pitch and len(a) > 1:
+        f = 2.0 ** (-pitch / 12.0)                     # deeper pitch -> play the samples slower -> longer
+        n = max(2, int(len(a) * f))
+        a = np.interp(np.linspace(0, len(a) - 1, n), np.arange(len(a)), a).astype("float32")
+    if grit > 0:
+        drive = 1.0 + 5.0 * float(grit)
+        g = np.tanh(a * drive) / np.tanh(drive)
+        a = (1 - 0.6 * grit) * a + 0.6 * grit * g
+    peak = float(np.max(np.abs(a))) if len(a) else 0.0
+    if peak > 0.98:
+        a = a * (0.98 / peak)
+    return a
+
+
+def kokoro_audio(text, label_or_profile):
+    """Text -> float32 samples at 24 kHz in a hero's voice. Accepts a hero label or a profile dict (used by voice_test.py)."""
+    import numpy as np
+    pr = PROFILES.get(label_or_profile, PROFILES["CHAT"]) if isinstance(label_or_profile, str) else label_or_profile
+    voices, pitch, grit = pr["voices"], float(pr.get("pitch", 0)), float(pr.get("grit", 0))
+    speed = float(pr.get("speed", 1.0)) * (2.0 ** (-pitch / 12.0))   # the pitch shift slows speech down; ask Kokoro for that much faster
+    pipe = _get_pipe(next(iter(voices))[0])
     parts = []
     with _K_LOCK:                                  # one sentence at a time
-        for _gs, _ps, audio in pipe(text, voice=voice, speed=speed):
+        pack = _voice_pack(pipe, voices)
+        for _gs, _ps, audio in pipe(text, voice=pack, speed=min(speed, 2.0)):
             if audio is None:
                 continue
             parts.append(audio.detach().cpu().numpy() if hasattr(audio, "detach") else np.asarray(audio))
     if not parts:
         raise RuntimeError("Kokoro returned no audio")
-    soundfile.write(path, np.concatenate(parts).astype("float32"), SAMPLE_RATE)
+    return shape_audio(np.concatenate(parts), pitch, grit) * float(pr.get("gain", 1.0))   # gain < 1 = quieter
+
+
+def _kokoro_synth(text, label, path):
+    import soundfile
+    soundfile.write(path, kokoro_audio(text, label).astype("float32"), SAMPLE_RATE)
 
 
 # ------------------------------------------------------------------ instant voice (built into Windows, offline)
 # Used when AVENGERS_VOICE_ENGINE=fast
-ENGINE = os.environ.get("AVENGERS_VOICE_ENGINE", "fast").lower()   # fast (Windows, instant) | online (nicer, slower, needs internet) | natural (Kokoro)
+def _default_engine():
+    """Kokoro (the movie-style voices) whenever it is installed; otherwise the instant Windows voice."""
+    try:
+        import importlib.util
+        if importlib.util.find_spec("kokoro") and importlib.util.find_spec("soundfile"):
+            return "natural"
+    except Exception:
+        pass
+    return "fast"
+
+
+ENGINE = os.environ.get("AVENGERS_VOICE_ENGINE", "").lower() or _default_engine()   # natural (Kokoro) | fast (Windows, instant) | online (edge-tts, needs internet)
 FAST = ENGINE == "fast" and sys.platform == "win32"
 if ENGINE == "online":
     _KOKORO_BROKEN[0] = True   # skip the slow local model, go straight to the online voices
