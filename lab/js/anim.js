@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { findBody } from './performer.js';
+import { findBody } from './performer.js?v=2';
 import * as LAYOUT from './layout.js';   // namespace import: a stale cached layout.js can never break the whole lab
 // Hand gestures and keyboard typing for a character (Iron Man by default).
 //  * If the .glb has a skeleton (arm / forearm / hand bones, any common naming: Mixamo, Rigify, Unreal, Blender .L/.R ...), the arms are moved

@@ -1,7 +1,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { M, C } from './materials.js';
 import { screenMaterial } from './screens.js';
-import { HEIGHTS } from './avatars.js?v=13';
+import { HEIGHTS } from './avatars.js?v=14';
 import { GAP } from './layout.js';
 export const CORE_POS = new THREE.Vector3(0, 0, -2);
 // TEAM RING: the five characters stand in a circle on the platform, equally spaced (72 degrees apart); each has its own live glass screen.

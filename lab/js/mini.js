@@ -2,9 +2,9 @@ import * as THREE from '../vendor/three.module.js';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { DRACOLoader } from '../vendor/DRACOLoader.js';
 import { MeshoptDecoder } from '../vendor/meshopt_decoder.module.js';
-import { CONFIG, makeEnv, prepare, normalise, SpecGlossPlugin } from './avatars.js';
+import { CONFIG, makeEnv, prepare, normalise, SpecGlossPlugin } from './avatars.js?v=14';
 import { createAnimator } from './anim.js?v=4';
-import { createPerformer } from './performer.js';
+import { createPerformer } from './performer.js?v=2';
 import { PERSONA, analyse } from './emotion.js';
 import { AGENT_META, IDS, stationView } from './livestate.js';
 // AVENGERS MINI (page): ONE hero, upper body only, on a transparent canvas. It is shown by the little desktop shell in mini_app/ (Electron) as a
@@ -39,7 +39,7 @@ async function loadHero(id) {
   let anim = null, perf = null; const H = cfg.height, col = new THREE.Color(AGENT_META[id].color);
   try { anim = createAnimator({ pivot, root, holder, H, label: AGENT_META[id].name, back: 0, tune: { ...(cfg.anim || {}), ...(TUNING[id] || {}), breath: !mixer } }); anim.setAuto(false); anim.setAmp((PERSONA[id] || {}).amp || 1); }
   catch (e) { console.warn('[mini] hands off for', id, e); }
-  try { perf = createPerformer({ id, root, pivot, holder, H, color: col.getHex(), getCamera: () => camera }); } catch (e) { console.warn('[mini] face off for', id, e); }
+  try { perf = createPerformer({ id, root, pivot, holder, H, color: col.getHex(), getCamera: () => camera, tune: { ...(cfg.perf || {}), ...((TUNING[id] || {}).perf || {}) } }); } catch (e) { console.warn('[mini] face off for', id, e); }
   const hero = { id, holder, pivot, root, mixer, anim, perf, H, k: 0, lean: 0, baseScaleY: root.scale.y, gk: 0 };
   if (anim && anim.screen) anim.screen.traverse((o) => o.layers.set(1));   // the lab's big touch screen is not drawn here (camera sees layer 0 only)
   scene.add(holder); holder.visible = false; heroes.set(id, hero); return hero;

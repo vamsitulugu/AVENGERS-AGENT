@@ -3,7 +3,7 @@ import { PERSONA } from './emotion.js';
 // Head, face and body language for one character, driven by the director's frame (see director.js).
 //  * bones (any common naming): neck / head nod, turn and tilt, chest lean, jaw opens while talking. Added on top of whatever animation clip plays.
 //  * face morph targets (ARKit / VRM / Mixamo-style names): smile, frown, jaw open, brows, blinking - used when the model has them.
-//  * a thin "voice ring" around the head pulses while the hero talks, so helmeted / masked heroes (no mouth to move) still visibly speak.
+//  * masked heroes (Iron Man, Spider-Man: tune.mouth = false) get no mouth movement at all; the head and body language still act the speech.
 //  * no skeleton at all: the whole body leans and bobs instead.
 // Everything is applied as a world-space rotation converted to the bone's own frame, so it works whatever way the model's bones point.
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -84,22 +84,19 @@ export function addAutoJaw(root, head, { jawSeam = 0.27, jawHinge = 0.42 } = {})
 }
 
 export function createPerformer({ id, root, pivot, holder, H, color, getCamera, tune = {} }) {
-  const body = findBody(root), persona = PERSONA[id] || PERSONA.ironman, hasBones = body.bones > 0 && !!body.head;
-  let mouthMode = body.jaw ? 'jaw bone' : body.morph.jaw.length ? 'face morphs' : 'ring only';
-  if (!body.jaw && !body.morph.jaw.length && tune.autoJaw && body.head && body.bones) {   // no mouth at all in the file: build a jaw
+  const body = findBody(root), noMouth = tune.mouth === false, persona = PERSONA[id] || PERSONA.ironman, hasBones = body.bones > 0 && !!body.head;
+  if (noMouth) { body.jaw = null; body.morph.jaw = []; }   // masked hero: the mouth is never moved
+  let mouthMode = noMouth ? 'none (masked)' : body.jaw ? 'jaw bone' : body.morph.jaw.length ? 'face morphs' : 'no mouth in the model';
+  if (!noMouth && !body.jaw && !body.morph.jaw.length && tune.autoJaw && body.head && body.bones) {   // no mouth at all in the file: build a jaw
     try { const r = addAutoJaw(root, body.head, tune); if (r) { body.jaw = r.bone; mouthMode = `built jaw (${r.moved} vertices)`; } else mouthMode = 'auto jaw FAILED (head not found)'; }
     catch (e) { console.warn(`[perform] ${id}: auto jaw failed:`, e); mouthMode = 'auto jaw FAILED'; }
   }
   const L = {}; for (const k of ['head', 'neck', 'spine', 'jaw']) if (body[k]) L[k] = new Layer(body[k]);
   const nm = Object.values(body.morph).reduce((n, l) => n + l.length, 0);
-  const report = `${id}: ${hasBones ? `head ${body.head.name}` + (body.neck ? `, neck ${body.neck.name}` : '') + (body.spine ? `, chest ${body.spine.name}` : '') + (body.jaw ? `, jaw ${body.jaw.name}` : ', no jaw bone') : 'no skeleton (whole-body motion only)'}; face morphs: ${nm ? Object.entries(body.morph).filter(([, l]) => l.length).map(([k, l]) => `${k}(${l.length})`).join(' ') : 'none (voice ring shows speech)'}`;
-  console.info('[perform] ' + report);
+  const report = `${id}: ${hasBones ? `head ${body.head.name}` + (body.neck ? `, neck ${body.neck.name}` : '') + (body.spine ? `, chest ${body.spine.name}` : '') + (body.jaw ? `, jaw ${body.jaw.name}` : ', no jaw bone') : 'no skeleton (whole-body motion only)'}; face morphs: ${nm ? Object.entries(body.morph).filter(([, l]) => l.length).map(([k, l]) => `${k}(${l.length})`).join(' ') : 'none'}`;
+  console.info('[perform] ' + report + `; mouth: ${mouthMode}`);
 
-  // voice ring around the head
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(H * 0.1, H * 0.0035, 6, 48), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
-  ring.rotation.x = Math.PI / 2; ring.visible = false; holder.add(ring);
-
-  const S = { yaw: 0, pitch: 0, roll: 0, lean: 0, smile: 0.1, brow: 0, mouth: 0, blink: 0, nextBlink: 2 + Math.random() * 3, look: 0.2, cue: null, cueKey: 0, bounce: 0, halo: 0 };
+  const S = { yaw: 0, pitch: 0, roll: 0, lean: 0, smile: 0.1, brow: 0, mouth: 0, blink: 0, nextBlink: 2 + Math.random() * 3, look: 0.2, cue: null, cueKey: 0, bounce: 0 };
   const q = { w: new THREE.Quaternion(), a: new THREE.Quaternion(), b: new THREE.Quaternion(), pw: new THREE.Quaternion(), tmp: new THREE.Quaternion(), hq: new THREE.Quaternion() };
   const v = { F: new THREE.Vector3(), Lf: new THREE.Vector3(), Up: new THREE.Vector3(0, 1, 0), hp: new THREE.Vector3(), cp: new THREE.Vector3(), d: new THREE.Vector3() };
   const rot = (axis, ang, out) => out.setFromAxisAngle(axis, ang);
@@ -163,12 +160,6 @@ export function createPerformer({ id, root, pivot, holder, H, color, getCamera, 
     S.bounce = lerpK(S.bounce, talk ? persona.bounce * (0.4 + f.energy) : 0, dt, 5);
     holder.position.y = S.bounce * 0.035 * H * 0.3 * Math.abs(Math.sin(t * 6.3));
 
-    // --- voice ring
-    S.halo = lerpK(S.halo, talk ? 1 : 0, dt, 8); ring.visible = S.halo > 0.02;
-    if (ring.visible) {
-      (body.head || holder).getWorldPosition(v.hp); holder.worldToLocal(v.hp); ring.position.set(v.hp.x, v.hp.y + H * 0.03, v.hp.z);
-      ring.scale.setScalar(1 + 0.25 * S.mouth + 0.04 * Math.sin(t * 9)); ring.material.opacity = S.halo * (0.12 + 0.55 * S.mouth);
-    }
   }
-  return { update, report, body, state: S, mouth: mouthMode, dispose() { holder.remove(ring); ring.geometry.dispose(); ring.material.dispose(); } };
+  return { update, report, body, state: S, mouth: mouthMode, dispose() {} };
 }

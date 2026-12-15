@@ -11,7 +11,7 @@ import { buildLighting } from './lighting.js';
 import { createCamera, VIEWS } from './camera.js?v=10';
 import { updateScreens } from './screens.js';
 import { createLive } from './live.js?v=15';
-import { createAvatars, HEIGHTS } from './avatars.js?v=13';
+import { createAvatars, HEIGHTS } from './avatars.js?v=14';
 import { createDirector } from './director.js';
 import { createQuality } from './quality.js?v=14';
 import { createFaceScan } from './facescan.js?v=2';
