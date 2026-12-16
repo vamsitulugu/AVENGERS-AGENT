@@ -2639,6 +2639,7 @@ def run_brain(user_text, chat_log):
 
 def respond_brain(how, user_text, chat_log):
     global LAST_OK
+    _T["brain"] = True
     reply, actions = run_brain(user_text, chat_log)
     LAST_OK = bool(reply) and not reply.startswith("Stopped:") and (not actions or actions[-1][2])
     label = _tool_owner(actions[-1][0]) if actions else "CHAT"
@@ -2650,7 +2651,7 @@ def run_request(text, chat_log, forced=None):
     global LAST_OK
     LAST_OK = False
     _t_req = time.time()
-    _T["calls"], _T["secs"] = 0, 0.0
+    _T["calls"], _T["secs"], _T["brain"] = 0, 0.0, False
     emit("request", label=None)
     from team.power_words import close_intent, wake_intent
     if close_intent(text):
@@ -2785,6 +2786,9 @@ def run_request(text, chat_log, forced=None):
         print(f"ERROR: {type(e).__name__}: {e}")
     finally:
         emit("idle")
+        if _T["calls"] or _T.get("brain"):   # this one waited for a model: note it, so a rule can be added
+            from team import slow_log
+            slow_log.record(DATA_DIR, text, _T.get("brain"), time.time() - _t_req)
         if TIMING:
             print(f"  [time] this request took {time.time() - _t_req:.1f}s in total, speech included ({_T['calls']} model calls, {_T['secs']:.1f}s in the model)")
         if len(chat_log) > 10:
