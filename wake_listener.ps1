@@ -10,6 +10,8 @@ $say = @('avengers wake up', 'wake up avengers', 'avengers awake', 'avengers awa
          'avengers start', 'avengers come online', 'avengers assemble', 'avengers are you there')
 foreach ($start in @('', 'hey ', 'hi ', 'ok ')) { $words.Add([string[]]@($say | ForEach-Object { "$start$_" })) }
 $ear = $null
+# the voice app shows this file, so you can see what was heard
+$note = Join-Path $env:TEMP 'avengers_heard.txt'
 while ($true) {
     if (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue) {
         # the app is running: give up the microphone completely
@@ -27,7 +29,11 @@ while ($true) {
             $ear.SetInputToDefaultAudioDevice()
         }
         $heard = $ear.Recognize([TimeSpan]::FromSeconds(5))
-        if ($heard -and $heard.Confidence -ge 0.75) {
+        if ($heard) {
+            $result = if ($heard.Confidence -ge 0.6) { 'opening' } else { 'not sure, say it again' }
+            "$(Get-Date -Format 'h:mm:ss tt')  '$($heard.Text)'  $([int]($heard.Confidence * 100))% - $result" | Set-Content $note
+        }
+        if ($heard -and $heard.Confidence -ge 0.6) {
             Start-Process $bat -WorkingDirectory $PSScriptRoot -WindowStyle Minimized
             Start-Sleep -Seconds 30   # time to start up
         }

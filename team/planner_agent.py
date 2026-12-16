@@ -3,6 +3,7 @@ import datetime as dt
 import re
 import time as _time
 
+from . import lab_window as lab
 from . import planner
 from .power_words import close_intent, wake_intent
 from .study_tools import parse_clock
@@ -109,6 +110,20 @@ def screen_fast(low):
     return [("CAPTAIN", "lab_screen", {"screen": SCREENS[m.group(2)], "action": action})]
 
 
+_SELF = r"(?:your(?:self| tab| window| screen| lab)?|(?:the |my )?(?:avengers(?: lab| app| tab| window| screen)?|lab(?: tab| window| screen)?))"
+
+
+def window_fast(low):
+    """'maximize your tab', 'make the lab big', 'minimize avengers'. Other programs keep the old behaviour."""
+    low = re.sub(r"^(?:i said |please )+", "", low)
+    for action, rx in (("maximize", rf"(?:maximi[sz]e|enlarge|full ?screen) {_SELF}|make (?:it|{_SELF}) (?:big|bigger|full|full ?screen|large)|(?:go )?full ?screen"),
+                       ("minimize", rf"minimi[sz]e {_SELF}|hide yourself"),
+                       ("restore", rf"(?:restore|shrink) {_SELF}|make (?:it|{_SELF}) (?:small|smaller)")):
+        if re.fullmatch(rx, low):
+            return [("CAPTAIN", "lab_window", {"action": action})]
+    return None
+
+
 def planner_fast(text):
     """Strict rules for planner sentences. None = not about the planner, so everything else works as before."""
     t = re.sub(r"\s+", " ", text.strip(" .,!?"))
@@ -117,7 +132,7 @@ def planner_fast(text):
         return [("SAY", "", {"msg": "I am awake, boss. What do you need?"})]
     if close_intent(low):
         return [("CAPTAIN", "close_avengers", {})]
-    screen = screen_fast(low)
+    screen = window_fast(low) or screen_fast(low)
     if screen:
         return screen
     call = lambda name, **a: [("CAPTAIN", name, a)]
@@ -171,13 +186,19 @@ def install(core):
         return "Closing AVENGERS. Goodbye, boss."
 
     spec["close_avengers"] = ("Close the whole AVENGERS app. Only when the user asks to close or exit AVENGERS. It asks them first.", {}, [])
-    for fn in (*make(core), lab_screen, close_avengers):
+    def lab_window(action: str = "maximize") -> str:
+        if not lab.control(str(action).lower()):
+            return "ERROR: I could not find the AVENGERS LAB window."
+        return {"maximize": "The lab is full size now.", "minimize": "Lab minimized.", "restore": "Lab restored."}[str(action).lower()]
+
+    spec["lab_window"] = ("Maximize, minimize or restore the AVENGERS app's own window.", {"action": S}, ["action"])
+    for fn in (*make(core), lab_screen, close_avengers, lab_window):
         desc, props, req = spec[fn.__name__]
         core.TOOLS[fn.__name__] = (fn, core._tool(fn.__name__, desc, props, req))
     for hero in core.SPECIALISTS.values():
         hero["tools"] += [n for n in spec if n not in hero["tools"]]
     # close_avengers is left out so the model's tool list stays short; the spoken rule above handles it
-    core.BRAIN_BASE += [n for n in spec if n != "close_avengers" and n not in core.BRAIN_BASE]
+    core.BRAIN_BASE += [n for n in spec if n not in ("close_avengers", "lab_window") and n not in core.BRAIN_BASE]
     core.DISPLAY_TOOLS |= {"planner_show"}
     core.SELF_EXPLAINING |= set(spec)
     core.ACTION_HINT = re.compile(core.ACTION_HINT.pattern + r"|\b(?:planner|calendar|time ?table|schedule)\b", re.I)

@@ -253,6 +253,8 @@ def main():
     except Exception as e:
         print(f"  [phone remote skipped: {e}]")
     open_window(url)
+    from team import lab_window
+    lab_window.maximize_when_ready()   # always start full size
     start_mini()
     why = None
     try:
