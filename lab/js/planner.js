@@ -45,7 +45,8 @@ export function createPlanner() {
     try {
       const r = await (await fetch('/api/do/planner', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(msg) })).json();
       if (!r.ok) { note.textContent = r.error; return false; }
-      data = r; note.textContent = ''; draw(); return true;
+      const same = msg.op === 'get' && JSON.stringify(r) === JSON.stringify(data);
+      data = r; if (!same) { note.textContent = ''; draw(); } return true;
     } catch { note.textContent = 'Lab server offline.'; return false; }
   };
 
@@ -147,5 +148,7 @@ export function createPlanner() {
     body.dataset.tab = tab;
     if (data) body.replaceChildren(...views[tab]());
   }
+  // picks up what the agents add while the planner is open, without wiping a form you are typing in
+  setInterval(() => { if (!box.hidden && !body.contains(document.activeElement)) call({ op: 'get' }); }, 5000);
   return () => { box.hidden = false; draw(); call({ op: 'get' }); };
 }

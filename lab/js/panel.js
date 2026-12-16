@@ -1,5 +1,5 @@
 import { POWERS } from './powers.js';
-import { createPlanner } from './planner.js?v=2';
+import { createPlanner } from './planner.js?v=3';
 import { foldTurns, foldLabel } from './chatfold.js?v=1';
 // The command centre: everything the old desktop window did, talking to lab_backend.py through avengers_lab.py.
 export function createPanel(focus, IDS, META) {
