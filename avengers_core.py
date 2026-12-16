@@ -51,6 +51,7 @@ CURRENT_AGENT = None  # label of the hero whose tool is running (used by the com
 # Phase 7: keys, typing, scrolling, media and autonomy sessions are NEVER offered to the model. Only a strict voice rule
 # written from the person's own words can run them, so text on a web page or screen can not trigger them.
 RULE_ONLY_TOOLS = set()
+QUIET_TOOLS = set()   # Phase 63: tools run by rule with no spoken "on it" and no spoken reply (continuous dictation)
 
 
 def emit(kind, **info):
@@ -1662,6 +1663,14 @@ def _clause(text, default_target=None):
 
 def fast_command(text):
     """Strict, instant command understanding for the common voice/typed commands. None = ask the model."""
+    if os.environ.get("AVENGERS_VOICE_EDIT", "1") != "0":
+        try:   # Phase 63: "select the last line", "replace X with Y", "dictate ...", dictation mode, "read this aloud", "next tab", "click Save"
+            from team.voice_edit import edit_fast
+            ve = edit_fast(text)   # sees the raw words: dictation must keep "please", "can you"
+            if ve:
+                return ve
+        except Exception as _e:
+            print(f"  [voice edit rules skipped: {_e}]")
     text = POLITE.sub("", text.strip())
     if os.environ.get("AVENGERS_ROUTINES", "1") != "0":
         try:   # Routines: "start my study setup", "close everything for the night", "create a routine called ..."
@@ -1852,6 +1861,14 @@ def run_fast(calls, user_text, chat_log):
         print(paint("\n[Core] (voice rule)", "97") + "\n  " + msg)
         if VOICE_ON:
             say("CHAT", msg)
+        return
+    if len(calls) == 1 and calls[0][1] in QUIET_TOOLS:   # Phase 63: dictation types silently; only a failure is spoken
+        label, name, args = calls[0]
+        result, ok = execute_tool(label, name, args, rule=True)
+        LAST_OK = ok
+        print(f"  [{SPECIALISTS[label]['title']}] {name} -> {result.strip().splitlines()[0][:120] if result.strip() else ''}")
+        if not ok and VOICE_ON:
+            say(label, result.strip().splitlines()[0][:160])
         return
     actions = []
     emit("route", label=calls[0][0])
@@ -2462,7 +2479,7 @@ BRAIN_KEYWORDS = {
 # failed with "no attribute BRAIN_GROUPS", and the agent then said it could not see the screen.
 for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", "media_tools"), ("AVENGERS_MESSAGING", "messaging"),
                     ("AVENGERS_SCREEN_MIND", "screen_mind"), ("AVENGERS_DESK", "desk_hands"), ("AVENGERS_SYSTEM", "system_hands"), ("AVENGERS_PLANNER", "planner_agent"),
-                    ("AVENGERS_ROUTINES", "routines")):
+                    ("AVENGERS_ROUTINES", "routines"), ("AVENGERS_VOICE_EDIT", "voice_edit")):
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
