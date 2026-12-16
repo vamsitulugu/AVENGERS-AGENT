@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["AVENGERS_DATA"] = tempfile.mkdtemp()
+from unittest import mock
 import avengers_core as core
 from team import messaging_plus as mp
 from team.messaging_plus import Node, norm
@@ -201,6 +202,10 @@ def raw_mail(frm="Ravi Kumar <ravi@example.com>", subject="Lunch plan", body="Sh
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # Windows reports the REAL Pictures/Documents folders whatever "home" says; tests must only see the temporary one.
+        no_real_folders = mock.patch("team.desk_hands._known_folder", return_value=None)
+        no_real_folders.start()
+        self.addCleanup(no_real_folders.stop)
         self.tmp = tempfile.mkdtemp()
         self.home = Path(self.tmp) / "home"
         (self.home / "Documents").mkdir(parents=True)
