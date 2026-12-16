@@ -88,6 +88,30 @@ class Life:
         return None
 
 
+def voice_quit():
+    """'close avengers' was said and approved: close the lab window too, then let main() stop everything."""
+    core = BACKEND._m.core if BACKEND.ready else None
+    if not getattr(core, "QUIT_APP", False):
+        return None
+    time.sleep(2.5)   # let the goodbye be heard
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        user = ctypes.windll.user32
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def each(hwnd, _):
+            title = ctypes.create_unicode_buffer(256)
+            user.GetWindowTextW(hwnd, title, 256)
+            # exact title = our own app window; a browser with other tabs open is never touched
+            if title.value == "AVENGERS LAB":
+                user.PostMessageW(hwnd, 0x0010, 0, 0)   # WM_CLOSE
+            return True
+
+        user.EnumWindows(each, 0)
+    return "closed by voice"
+
+
 def planner_action(d):
     from pathlib import Path
     from team import planner
@@ -234,7 +258,7 @@ def main():
     try:
         while not why:
             time.sleep(0.5)
-            why = LIFE.check()
+            why = LIFE.check() or voice_quit()
     except KeyboardInterrupt:
         why = "Ctrl+C"
     finally:

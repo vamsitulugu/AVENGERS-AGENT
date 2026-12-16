@@ -112,6 +112,8 @@ def planner_fast(text):
     """Strict rules for planner sentences. None = not about the planner, so everything else works as before."""
     t = re.sub(r"\s+", " ", text.strip(" .,!?"))
     low = t.lower().replace("’", "'")
+    if re.match(r"^(?:please )?(?:close|exit|quit|shut ?down|turn off) (?:the |my )?avengers(?: app| agent| lab)?(?: completely| now| please)?$", low):
+        return [("CAPTAIN", "close_avengers", {})]
     screen = screen_fast(low)
     if screen:
         return screen
@@ -159,12 +161,20 @@ def install(core):
 
     spec["lab_screen"] = ("Open or close a screen inside the AVENGERS app: Today (planner), Calendar, Reminders, Routine, Timetable, Home, "
                           "Agents, Commands, Tasks, History, Memory, Settings. action = open or close.", {"screen": S, "action": S}, ["screen"])
-    for fn in (*make(core), lab_screen):
+    def close_avengers() -> str:
+        if not core.confirm("Close AVENGERS and all its windows?"):
+            return "Okay boss, I am staying."
+        core.QUIT_APP = True   # the lab server sees this and closes everything
+        return "Closing AVENGERS. Goodbye, boss."
+
+    spec["close_avengers"] = ("Close the whole AVENGERS app. Only when the user asks to close or exit AVENGERS. It asks them first.", {}, [])
+    for fn in (*make(core), lab_screen, close_avengers):
         desc, props, req = spec[fn.__name__]
         core.TOOLS[fn.__name__] = (fn, core._tool(fn.__name__, desc, props, req))
     for hero in core.SPECIALISTS.values():
         hero["tools"] += [n for n in spec if n not in hero["tools"]]
-    core.BRAIN_BASE += [n for n in spec if n not in core.BRAIN_BASE]
+    # close_avengers is left out so the model's tool list stays short; the spoken rule above handles it
+    core.BRAIN_BASE += [n for n in spec if n != "close_avengers" and n not in core.BRAIN_BASE]
     core.DISPLAY_TOOLS |= {"planner_show"}
     core.SELF_EXPLAINING |= set(spec)
     core.ACTION_HINT = re.compile(core.ACTION_HINT.pattern + r"|\b(?:planner|calendar|time ?table|schedule)\b", re.I)
