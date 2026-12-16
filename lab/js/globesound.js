@@ -1,5 +1,5 @@
 // Sound for the globe data fountain: plays lab/assets/globe_sound.mp3 quietly, looping while the fountain shows.
-const VOLUME = 0.00125;   // 0 = silent, 1 = the file's full loudness. Was 0.025 (earlier 0.1); now 5% of that = 0.125% of the file's loudness.
+const VOLUME = 0.0025;   // 0 = silent, 1 = the file's full loudness. Was 0.025 (earlier 0.1); now 10% of 0.025 (5% was too quiet to hear).
 
 export function createGlobeSound() {
   let ac = null, master = null, buffer = null, src = null;
