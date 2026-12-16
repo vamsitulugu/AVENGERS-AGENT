@@ -334,15 +334,17 @@ class VoiceRules(unittest.TestCase):
         return self.core.fast_command(text)
 
     def test_hands_phrases(self):
-        cases = {"save this": ("ui_hotkey", {"keys": "ctrl+s"}), "press control shift s": ("ui_hotkey", {"keys": "ctrl+shift+s"}),
-                 "new tab": ("ui_hotkey", {"keys": "ctrl+t"}), "scroll down 8 times": ("ui_scroll", {"direction": "down", "amount": 8}),
-                 "scroll to the bottom": ("ui_scroll", {"direction": "bottom"}),
+        # Phase 63 (voice edit) now answers "save this", "new tab" and "scroll to the bottom" with edit_do, which checks the target window first
+        cases = {"press control shift s": ("ui_hotkey", {"keys": "ctrl+shift+s"}),
+                 "scroll down 8 times": ("ui_scroll", {"direction": "down", "amount": 8}),
                  "pause the music": ("media_key", {"key": "playpause", "times": 1}),
                  "volume up": ("media_key", {"key": "volumeup", "times": 5}),
                  "look at my screen": ("screen_look", {"question": ""}),
                  "take over for 20 minutes": ("autonomy_start", {"minutes": 20}), "stop autonomy": ("autonomy_stop", {})}
         for said, (tool, args) in cases.items():
             self.assertEqual(self.rule(said), [("HULK", tool, args)], said)
+        for said, action in {"save this": "save", "new tab": "new_tab", "scroll to the bottom": "scroll_bottom"}.items():
+            self.assertEqual(self.rule(said), [("IRON_MAN", "edit_do", {"action": action})], said)
 
     def test_any_installed_app_can_be_opened(self):
         self.assertEqual(self.rule("open whatsapp"), [("HULK", "open_app", {"name": "whatsapp"})])

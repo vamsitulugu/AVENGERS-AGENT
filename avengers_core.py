@@ -1695,7 +1695,9 @@ def fast_command(text):
             return vf
     except Exception as _e:
         print(f"  [vision rules skipped: {_e}]")
-    for _mod, _fn in (("system_hands", "system_fast"), ("desk_hands", "desk_fast"), ("screen_mind", "mind_fast"), ("screen_eyes", "screen_fast"), ("media_tools", "media_fast"), ("messaging", "message_fast")):
+    # Phase 64: WhatsApp groups / files / reading and email replies come FIRST, so the older desk, screen and message rules cannot grab them
+    _plus = (("messaging_plus", "plus_fast"),) if os.environ.get("AVENGERS_MESSAGING_PLUS", "1") != "0" else ()
+    for _mod, _fn in _plus + (("system_hands", "system_fast"), ("desk_hands", "desk_fast"), ("screen_mind", "mind_fast"), ("screen_eyes", "screen_fast"), ("media_tools", "media_fast"), ("messaging", "message_fast")):
         try:   # Phase 12: screen / media / WhatsApp+email phrases are understood by strict rules, never by the model
             _call = getattr(__import__(f"team.{_mod}", fromlist=[_fn]), _fn)(text)
             if _call and _call[1] in TOOLS:
@@ -2479,7 +2481,8 @@ BRAIN_KEYWORDS = {
 # failed with "no attribute BRAIN_GROUPS", and the agent then said it could not see the screen.
 for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", "media_tools"), ("AVENGERS_MESSAGING", "messaging"),
                     ("AVENGERS_SCREEN_MIND", "screen_mind"), ("AVENGERS_DESK", "desk_hands"), ("AVENGERS_SYSTEM", "system_hands"), ("AVENGERS_PLANNER", "planner_agent"),
-                    ("AVENGERS_ROUTINES", "routines"), ("AVENGERS_VOICE_EDIT", "voice_edit")):
+                    ("AVENGERS_ROUTINES", "routines"), ("AVENGERS_VOICE_EDIT", "voice_edit"),
+                    ("AVENGERS_MESSAGING_PLUS", "messaging_plus")):
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
