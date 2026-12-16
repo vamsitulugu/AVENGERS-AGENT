@@ -2623,6 +2623,11 @@ def run_request(text, chat_log, forced=None):
     _t_req = time.time()
     _T["calls"], _T["secs"] = 0, 0.0
     emit("request", label=None)
+    from team.power_words import close_intent, wake_intent
+    if close_intent(text):
+        text = "close avengers"   # "hey avengers you can close now", "avengers go to sleep" ...
+    elif wake_intent(text):
+        text = "wake up"
     text = understand_tenglish(text)
     from team.mishear import fix_misheard
     text = _file_numbers(text)

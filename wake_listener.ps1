@@ -4,7 +4,11 @@ $me = New-Object System.Threading.Mutex($false, 'AvengersWakeListener')
 if (-not $me.WaitOne(0)) { exit }   # one listener is enough
 $bat = Join-Path $PSScriptRoot 'start_avengers_lab.bat'
 $words = New-Object System.Speech.Recognition.Choices
-$words.Add([string[]]@('open avengers', 'start avengers', 'wake up avengers'))
+# add your own sentences to this list, then press STOP and RUN in AVENGERS Voice
+$say = @('avengers wake up', 'wake up avengers', 'avengers awake', 'avengers awake up', 'awake avengers', 'avengers open lab',
+         'avengers open the lab', 'open avengers', 'open avengers lab', 'open the avengers lab', 'avengers open', 'start avengers',
+         'avengers start', 'avengers come online', 'avengers assemble', 'avengers are you there')
+foreach ($start in @('', 'hey ', 'hi ', 'ok ')) { $words.Add([string[]]@($say | ForEach-Object { "$start$_" })) }
 $ear = $null
 while ($true) {
     if (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue) {

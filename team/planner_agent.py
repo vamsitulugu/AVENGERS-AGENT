@@ -4,6 +4,7 @@ import re
 import time as _time
 
 from . import planner
+from .power_words import close_intent, wake_intent
 from .study_tools import parse_clock
 
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -112,7 +113,9 @@ def planner_fast(text):
     """Strict rules for planner sentences. None = not about the planner, so everything else works as before."""
     t = re.sub(r"\s+", " ", text.strip(" .,!?"))
     low = t.lower().replace("’", "'")
-    if re.match(r"^(?:please )?(?:close|exit|quit|shut ?down|turn off) (?:the |my )?avengers(?: app| agent| lab)?(?: completely| now| please)?$", low):
+    if low == "wake up" or wake_intent(low):
+        return [("SAY", "", {"msg": "I am awake, boss. What do you need?"})]
+    if close_intent(low):
         return [("CAPTAIN", "close_avengers", {})]
     screen = screen_fast(low)
     if screen:

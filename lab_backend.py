@@ -620,6 +620,10 @@ class Backend:
         if not interrupt.is_stop(named[1] if named else said) and interrupt.is_echo(heard, self._echo_lines()):
             self.note(f"  (ignored: that was a hero's own voice: {heard[:50]})")
             return True
+        from team.power_words import close_intent
+        if close_intent(heard):   # checked on the whole sentence, before "go to sleep" only mutes the mic
+            self.send("close avengers", voice=True)
+            return True
         text = (core.parse_wake(heard) or heard) if hasattr(core, "parse_wake") else heard
         named = core.parse_address(text) if hasattr(core, "parse_address") else None
         if named and named[1]:
