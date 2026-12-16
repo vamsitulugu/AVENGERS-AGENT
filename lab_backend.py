@@ -1074,7 +1074,7 @@ class Backend:
             if since and since == self.seq:
                 return {"seq": self.seq, "unchanged": True}
             rows = [r for r in self.console if r["v"] > since]
-            return {"seq": self.seq, "epoch": self.epoch, "first": self.console[0]["id"] if self.console else self._next, "console": rows,
+            return {"seq": self.seq, "ui": getattr(getattr(self._m, "core", None), "UI_COMMAND", None), "epoch": self.epoch, "first": self.console[0]["id"] if self.console else self._next, "console": rows,
                     "tail": self._tail, "ready": self.ready, "init_error": self.init_error, "version": self.version, "model": self.model,
                     "busy": self.busy, "forced": self.forced, "plan": self.plan_text, "tasks": self.tasks, "memory": self.memory,
                     "ollama": self.ollama, "approvals": self.approvals, "toggles": dict(self.toggles), "mic": self.mic, "speaking": self.speaking,

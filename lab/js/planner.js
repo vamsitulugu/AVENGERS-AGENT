@@ -150,5 +150,8 @@ export function createPlanner() {
   }
   // picks up what the agents add while the planner is open, without wiping a form you are typing in
   setInterval(() => { if (!box.hidden && !body.contains(document.activeElement)) call({ op: 'get' }); }, 5000);
-  return () => { box.hidden = false; draw(); call({ op: 'get' }); };
+  return {
+    open: (name) => { if (name) tab = name; box.hidden = false; draw(); call({ op: 'get' }); },
+    close: () => { box.hidden = true; },
+  };
 }

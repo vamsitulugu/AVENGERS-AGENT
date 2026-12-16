@@ -1,5 +1,5 @@
 import { POWERS } from './powers.js';
-import { createPlanner } from './planner.js?v=3';
+import { createPlanner } from './planner.js?v=4';
 import { foldTurns, foldLabel } from './chatfold.js?v=1';
 // The command centre: everything the old desktop window did, talking to lab_backend.py through avengers_lab.py.
 export function createPanel(focus, IDS, META) {
@@ -79,9 +79,17 @@ export function createPanel(focus, IDS, META) {
     if (name === 'History') { const a = await (await fetch('/api/audit')).json(); text = a.error || a.rows.join('\n'); }
     if (tab === name) { side.textContent = text || 'Nothing here yet.'; log.replaceChildren(side); }
   };
-  const openPlanner = createPlanner();
+  const planner = createPlanner();
+  let uiSeen = null;
+  // "open planner", "close settings tab": the agents ask the window to change screen
+  const screen = ({ screen: name, action }) => {
+    const inPlanner = ['Today', 'Calendar', 'Reminders', 'Routine', 'Timetable'].includes(name);
+    if (inPlanner && action !== 'close') return planner.open(name);
+    planner.close();
+    if (!inPlanner) show(action === 'close' ? 'Home' : name);
+  };
   const nav = el('nav', {}, ...Object.entries({ Home: '🏠', Agents: '👥', Commands: '⌨', Tasks: '✅', History: '🕘', Memory: '🗄', Planner: '📅', Settings: '⚙' })
-    .map(([n, icon]) => (tabs[n] = btn(icon + ' ' + n, () => (n === 'Planner' ? openPlanner() : show(n))))), el('hr'), switchRow, el('hr'), stop);
+    .map(([n, icon]) => (tabs[n] = btn(icon + ' ' + n, () => (n === 'Planner' ? planner.open() : show(n))))), el('hr'), switchRow, el('hr'), stop);
   for (const b of nav.querySelectorAll('button')) { const [, ...words] = b.textContent.split(' '); b.title = words.join(' '); b.replaceChildren(icon(b.title), el('span', { textContent: b.title })); }
   const input = el('input', { placeholder: 'Ask the team, or type /help…   (Ctrl+K)', maxLength: 2000 });
   const send = async () => {
@@ -176,6 +184,7 @@ export function createPanel(focus, IDS, META) {
     online.textContent = up ? 'System Online' : s.ready || s.init_error ? 'System Offline' : 'Starting';
     online.className = up ? 'up' : 'down';
     status.textContent = s.init_error || (!s.ready ? 'Starting the agents…' : !up ? s.ollama.text : s.mic || (s.busy ? 'Working…' : 'Ready for your command…'));
+    if (s.ui && s.ui.id !== uiSeen) { uiSeen = s.ui.id; if (primed) screen(s.ui); }
     primed = true;
     if (!!s.speaking !== wasSpeaking) { wasSpeaking = !!s.speaking; dispatchEvent(new CustomEvent('avengers:speaking', { detail: { on: wasSpeaking } })); }
     if (s.toggles && s.toggles.voice !== wasVoice) { wasVoice = s.toggles.voice; dispatchEvent(new CustomEvent('avengers:voice', { detail: { on: !!wasVoice } })); }

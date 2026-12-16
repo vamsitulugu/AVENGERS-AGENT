@@ -1,6 +1,7 @@
 """Planner for the agents: ask what is planned, add to it or remove from it. Same files as the lab Planner."""
 import datetime as dt
 import re
+import time as _time
 
 from . import planner
 from .study_tools import parse_clock
@@ -85,10 +86,35 @@ def make(core):
     return planner_show, planner_add, planner_remove
 
 
+SCREENS = {"planner": "Today", "planners": "Today", "calendar": "Calendar", "calender": "Calendar", "reminders": "Reminders",
+           "routine": "Routine", "routines": "Routine", "timetable": "Timetable", "time table": "Timetable",
+           "home": "Home", "chat": "Home", "lab": "Home", "agents": "Agents", "commands": "Commands", "tasks": "Tasks",
+           "history": "History", "memory": "Memory", "settings": "Settings"}
+# these names also mean something on the PC (Windows Settings...), so they need "tab", "panel", "screen" or "page"
+NEEDS_TAB = {"reminders", "home", "chat", "lab", "agents", "commands", "tasks", "history", "memory", "settings"}
+
+
+def screen_fast(low):
+    """'open planner', 'close the calendar', 'show settings tab', 'back to lab' -> a screen inside AVENGERS."""
+    if re.match(r"^(?:go )?back to (?:the )?(?:lab|home|chat)$", low):
+        return [("CAPTAIN", "lab_screen", {"screen": "Home", "action": "open"})]
+    m = re.match(r"^(open|show|go to|switch to|close|hide|exit) (?:the |my |avengers )?(" + "|".join(SCREENS) +
+                 r")( (?:tab|panel|screen|page|window))?$", low)
+    if not m or (m.group(2) in NEEDS_TAB and not m.group(3)):
+        return None
+    action = "close" if m.group(1) in ("close", "hide", "exit") else "open"
+    if m.group(1) == "show" and m.group(2) not in ("planner", "planners") and not m.group(3):
+        return None   # "show my timetable" is a question, answered in words
+    return [("CAPTAIN", "lab_screen", {"screen": SCREENS[m.group(2)], "action": action})]
+
+
 def planner_fast(text):
     """Strict rules for planner sentences. None = not about the planner, so everything else works as before."""
     t = re.sub(r"\s+", " ", text.strip(" .,!?"))
     low = t.lower().replace("’", "'")
+    screen = screen_fast(low)
+    if screen:
+        return screen
     call = lambda name, **a: [("CAPTAIN", name, a)]
     date = re.search(DATE, low)
     day = date.group(1) if date else ""
@@ -126,7 +152,14 @@ def install(core):
         "planner_add": ("Add to the user's planner. kind = event, class or reminder.", {"kind": S, "title": S, "time": S, "date": S, "repeat": S}, ["kind", "title", "time"]),
         "planner_remove": ("Remove one item from the planner by its name.", {"title": S}, ["title"]),
     }
-    for fn in make(core):
+    def lab_screen(screen: str, action: str = "open") -> str:
+        core.UI_COMMAND = {"id": _time.time(), "screen": str(screen).title(), "action": str(action).lower()}
+        name = "Planner" if screen == "Today" else screen
+        return f"{name} {'closed' if action == 'close' else 'opened'}."
+
+    spec["lab_screen"] = ("Open or close a screen inside the AVENGERS app: Today (planner), Calendar, Reminders, Routine, Timetable, Home, "
+                          "Agents, Commands, Tasks, History, Memory, Settings. action = open or close.", {"screen": S, "action": S}, ["screen"])
+    for fn in (*make(core), lab_screen):
         desc, props, req = spec[fn.__name__]
         core.TOOLS[fn.__name__] = (fn, core._tool(fn.__name__, desc, props, req))
     for hero in core.SPECIALISTS.values():
