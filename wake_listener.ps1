@@ -30,10 +30,10 @@ while ($true) {
         }
         $heard = $ear.Recognize([TimeSpan]::FromSeconds(5))
         if ($heard) {
-            $result = if ($heard.Confidence -ge 0.6) { 'opening' } else { 'not sure, say it again' }
+            $result = if ($heard.Confidence -ge 0.45) { 'opening' } else { 'not sure, say it again' }
             "$(Get-Date -Format 'h:mm:ss tt')  '$($heard.Text)'  $([int]($heard.Confidence * 100))% - $result" | Set-Content $note
         }
-        if ($heard -and $heard.Confidence -ge 0.6) {
+        if ($heard -and $heard.Confidence -ge 0.45) {
             Start-Process $bat -WorkingDirectory $PSScriptRoot -WindowStyle Minimized
             Start-Sleep -Seconds 30   # time to start up
         }

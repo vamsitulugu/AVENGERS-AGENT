@@ -17,4 +17,11 @@ canvas{display:block}
 <aside id="panel"></aside>
 <div id="err"></div>
 <script type="module" src="js/main.js?v=36"></script>
+<script>
+addEventListener('load', () => setTimeout(() => {
+  const p = document.getElementById('panel'), n = +sessionStorage.getItem('retry') || 0;
+  if (p && !p.childElementCount && n < 3) { sessionStorage.setItem('retry', n + 1); location.reload(); }
+  else if (p && p.childElementCount) sessionStorage.removeItem('retry');
+}, 4000));
+</script>
 </body></html>

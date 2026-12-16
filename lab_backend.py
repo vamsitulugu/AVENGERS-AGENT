@@ -489,6 +489,7 @@ class Backend:
     def _start_ears(self):
         if self.ears or getattr(self, "_closing", False):
             return
+        self.awake_until = time.time() + AWAKE_SECONDS   # just opened: you can talk straight away
         try:
             import avengers_voice
             self.ears = self._m.voice_engine.Ears(self._on_utterance, on_state=lambda st: self._set_mic(self._EAR_TEXT.get(st, st)),
@@ -749,6 +750,10 @@ class Backend:
             called = cmd is not None or core.parse_address(heard) or core.STOP_ANY.search(heard) or (morning and morning(heard))
             from team.mishear import is_command, looks_like_request
             # a long job must not put the heroes to sleep: you are still in the conversation while they work or talk
+            # a clear order needs no wake word ("open planner"); chatter still does. AVENGERS_NEEDS_NAME=1 turns this off
+            if not called and os.environ.get("AVENGERS_NEEDS_NAME", "0") != "1":
+                fast = getattr(core, "fast_command", None)
+                called = is_command(heard) or bool(fast and fast(heard))
             if not (called or m.voice_rules.waiting() or self.busy or self.speaking or time.time() < self.awake_until):
                 if is_command(heard) or (len(heard.split()) >= 3 and time.time() - getattr(self, "_hint_at", 0) > 15):
                     self._hint_at = time.time()

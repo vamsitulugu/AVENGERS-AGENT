@@ -235,6 +235,7 @@ def open_window(url):
 def main():
     # On Windows, address reuse lets a SECOND lab share the port, so two agents listen and talk at once.
     socketserver.TCPServer.allow_reuse_address = os.name != "nt"
+    socketserver.TCPServer.request_queue_size = 128
     try:
         srv = socketserver.ThreadingTCPServer(("127.0.0.1", PORT), Handler)
     except OSError:  # already running: just open another window on it
