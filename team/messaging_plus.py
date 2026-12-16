@@ -34,6 +34,7 @@ HONEST LIMIT: WhatsApp has no official local API, so groups, files and reading g
 (WhatsApp Desktop or WhatsApp Web). Every step is checked and the work stops (nothing sent) when a check fails. Different WhatsApp
 versions name their controls differently; "whatsapp debug" shows what yours calls them so the rules can be tuned.
 """
+import difflib
 import imaplib
 import json
 import mimetypes
@@ -253,8 +254,31 @@ def ordinal_index(word):
     return int(m.group(1)) - 1 if m and int(m.group(1)) >= 1 else None
 
 
+def row_title(name):
+    """The chat's name at the start of a chat-list row, whether or not the row uses commas."""
+    s = str(name or "").split(",")[0]
+    return re.split(r"\s+(?:\d{1,2}:\d{2}|yesterday\b|\d{1,2}/\d{1,2}/\d{2,4})", s, maxsplit=1, flags=re.I)[0].strip()
+
+
+def close_chat_rows(names, wanted):
+    """Rows whose chat name is the wanted one, or nearly (speech hears 'Likky' as 'licky'). For OPENING only, never for sending."""
+    nn = norm(wanted)
+    scored = {}
+    for n in names:
+        title = norm(row_title(n))
+        if not title or len(title) > 60:
+            continue
+        score = 1.0 if title == nn else max(difflib.SequenceMatcher(None, nn, x).ratio() for x in (title, title.split()[0]))
+        if score >= 0.75 and score > scored.get(title, (0, ""))[0]:
+            scored[title] = (score, n)
+    if not scored:
+        return []
+    best = max(v[0] for v in scored.values())
+    return [v[1] for v in scored.values() if v[0] >= best - 0.05]
+
+
 # ------------------------------------------------------------------ voice rules (pure)
-_PRE = re.compile(r"^(?:please|hey|ok|okay|can you|could you|will you)\s+", re.I)
+_PRE = re.compile(r"^(?:please|hey|ok|okay|can you|could you|will you)[\s,]+", re.I)
 _WA = r"whats ?app"
 _NAME = r"[\w .&'-]{1,40}?"
 _FILE_1 = re.compile(rf"^(?:send|share)\s+(?:the\s+|my\s+|a\s+|an\s+)?(?:(?P<latest>{LATEST})\s+)?(?P<kind>{KIND})s?(?:\s+(?:called|named))?\s*(?P<q>.*?)\s+to\s+(?P<to>.+?)\s+(?:on|in|via|through|using)\s+(?:my\s+)?{_WA}"
@@ -282,6 +306,14 @@ _MAIL_REPLY = [
     re.compile(r"^reply\s+to\s+(?:the\s+|that\s+|this\s+|my\s+)?(?:(?P<ord>last|latest|first|second|third|fourth|fifth|that|this)\s+)?e-?mail(?:\s+from\s+(?P<who>.+?))?\s*(?::|,|saying|with|that says|say)\s+(?P<msg>.+)$", re.I),
     re.compile(r"^(?:e-?mail|mail)\s+reply\s*(?::|saying|with)\s+(?P<msg>.+)$", re.I),
 ]
+# "open the Likky chat", "open chat with Ravi on whatsapp", "read the messages or open the licky chat in my WhatsApp"
+_OPEN_LEAD = r"(?:read\s+(?:the\s+|my\s+)?messages?\s+(?:or|and)\s+)?(?:open|go to|show)\s+(?:up\s+)?(?:the\s+|my\s+)?"
+_ON_WA = rf"(?:\s+(?:on|in)\s+(?:my\s+|the\s+)?{_WA}(?:\s+web)?)"
+_WA_OPEN = [
+    re.compile(rf"^{_OPEN_LEAD}(?:{_WA}\s+)?chat\s+(?:with|of)\s+(?P<who>{_NAME}){_ON_WA}?$", re.I),
+    re.compile(rf"^{_OPEN_LEAD}(?!new\b)(?P<who>{_NAME})(?:'s)?\s+(?:chat|account){_ON_WA}?$", re.I),
+]
+_WA_UNREAD_2 = re.compile(rf"^(?:read|check|show|tell me)\s+(?:me\s+)?(?:my\s+|the\s+)?(?:new|unread)\s+(?:messages?|chats?)\s+(?:on|in|from)\s+(?:my\s+)?{_WA}(?:\s+web)?$", re.I)
 _NUMW = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 
 
@@ -327,7 +359,7 @@ def plus_fast(text):
         if re.match(rf"^(?:the\s+|my\s+|a\s+)?{KIND}\b", msg, re.I) or norm(msg) in ("", "message", "text", "msg", "a message", "the message"):
             continue   # "send the photo to the family group" is a FILE request; a bare "message" is not a message
         return ("CAPTAIN", "whatsapp_group_send", {"group": _clean_to(re.sub(rf"^{_WA}\s+", "", m.group("name"), flags=re.I)), "message": msg})
-    if _WA_UNREAD.match(t):
+    if _WA_UNREAD.match(t) or _WA_UNREAD_2.match(t):
         return ("CAPTAIN", "whatsapp_unread", {})
     for rx in _WA_CHAT:
         m = rx.match(t)
@@ -335,6 +367,10 @@ def plus_fast(text):
             n = (m.groupdict().get("n") or "3").lower()
             who = re.sub(r"\s+group$", "", _clean_to(m.group("who")), flags=re.I)
             return ("CAPTAIN", "whatsapp_read_chat", {"who": who, "count": str(int(n) if n.isdigit() else _NUMW.get(n, 3))})
+    for rx in _WA_OPEN:
+        m = rx.match(t)
+        if m and norm(m.group("who")) not in ("the", "a", "this", "that", "new", "whatsapp", "google", "my"):
+            return ("CAPTAIN", "whatsapp_open_chat", {"who": _clean_to(m.group("who"))})
     m = _WA_DUMP.match(t)
     if m:
         return ("CAPTAIN", "whatsapp_dump", {"names": "1" if m.group("names") else ""})
@@ -378,8 +414,37 @@ class UI:
         from team import system_hands
         return system_hands._front(hwnd)
 
+    def wake(self, hwnd):
+        """Chrome and Edge hide the inside of a web page until a screen reader asks for it. Ask, once per window."""
+        if not WIN or hwnd in getattr(self, "_awake", set()):
+            return
+        self._awake = getattr(self, "_awake", set()) | {hwnd}
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            found = []
+            proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def each(child, _):
+                buf = ctypes.create_unicode_buffer(128)
+                u.GetClassNameW(child, buf, 128)
+                if buf.value == "Chrome_RenderWidgetHostHWND":
+                    found.append(child)
+                return True
+            u.EnumChildWindows(wintypes.HWND(int(hwnd)), proc(each), 0)
+            out = ctypes.c_size_t()
+            for child in found:
+                for obj in (1, -4, -25):   # Chrome's screen-reader probe, the client object, the UI Automation root
+                    u.SendMessageTimeoutW(wintypes.HWND(child), 0x003D, 0, wintypes.LPARAM(obj), 2, 1000, ctypes.byref(out))
+            if found:
+                time.sleep(1.5)   # the page builds its tree
+        except Exception:
+            pass
+
     def tree(self, hwnd, limit=1800, seconds=6.0):
         """Controls of the window in document order (depth first): [Node]."""
+        self.wake(int(hwnd))
         import uiautomation as auto
         root = auto.ControlFromHandle(int(hwnd))
         out, end = [], time.time() + seconds
@@ -831,6 +896,41 @@ def make_tools(core, ui=None, say=None, imap_factory=None, smtp_factory=None, ho
         speak_parts(text)
         return f"Read {min(len(uniq), MAX_SPEAK_CHAT)} chats with new messages."
 
+    def whatsapp_open_chat(who: str) -> str:
+        try:
+            w = ensure_whatsapp()
+            wanted = resolve_group(who)
+            skip = ("Edit", "Text", "Window", "Pane", "Document")
+            for searched in (False, True):
+                nodes = ui.tree(w["hwnd"])
+                by_name = {n.name: n for n in nodes if n.type not in skip and n.name}
+                rows = close_chat_rows(list(by_name), wanted)
+                if rows:
+                    break
+                box = find(nodes, ("Edit",), SEARCH_BOX)
+                if not box:
+                    raise Fail("I can see the WhatsApp window but not what is inside it. Run: python -m team.wa_check")
+                if not searched:
+                    front(w)
+                    ui.focus_node(box)
+                    ui.hotkey("ctrl", "a")
+                    ui.hotkey("backspace")
+                    ui.paste(wanted)
+                    sleep(1.6)
+            if not rows:
+                raise Fail(f"I found no chat called {who}.")
+            if len(rows) > 1:
+                raise Fail(f"More than one chat sounds like {who}: " + "; ".join(row_title(r) for r in rows[:4]) + ". Say the exact name.")
+            label = row_title(rows[0])
+            front(w)
+            ui.click(by_name[rows[0]])
+            sleep(1.0)
+            if not composer(ui.tree(w["hwnd"])):
+                raise Fail(f"I clicked {label} but cannot confirm that the chat opened.")
+            return f"Opened the chat with {label}."
+        except Fail as e:
+            return f"ERROR: {e}"
+
     def whatsapp_read_chat(who: str, count: str = "3") -> str:
         try:
             n = max(1, min(int(count or 3), 10))
@@ -1043,7 +1143,7 @@ def make_tools(core, ui=None, say=None, imap_factory=None, smtp_factory=None, ho
         except Exception as e:
             return f"ERROR: the email was not sent ({type(e).__name__})."
 
-    return (group_add, group_list, group_remove, whatsapp_group_send, whatsapp_send_file, whatsapp_unread, whatsapp_read_chat, whatsapp_dump,
+    return (group_add, group_list, group_remove, whatsapp_group_send, whatsapp_send_file, whatsapp_unread, whatsapp_read_chat, whatsapp_open_chat, whatsapp_dump,
             email_inbox, email_read, email_reply, email_send_file)
 
 
@@ -1057,6 +1157,7 @@ SPEC = {
     "whatsapp_send_file": ("Send a file or photo on WhatsApp to a contact, number or group. Asks the user first.", {"to": S, "what": S, "kind": S, "latest": S, "caption": S}, ["to"]),
     "whatsapp_unread": ("Read the new WhatsApp messages aloud (who wrote and the last line).", {}, []),
     "whatsapp_read_chat": ("Read the last few messages of one WhatsApp chat aloud.", {"who": S, "count": S}, ["who"]),
+    "whatsapp_open_chat": ("Open one WhatsApp chat on the screen.", {"who": S}, ["who"]),
     "whatsapp_dump": ("Write the names of the WhatsApp window's controls to a file for debugging.", {"names": S}, []),
     "email_inbox": ("Read the new emails aloud (sender and subject).", {"count": S}, []),
     "email_read": ("Read one email aloud.", {"which": S, "who": S}, []),

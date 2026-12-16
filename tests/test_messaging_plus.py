@@ -716,6 +716,29 @@ class TestFiles(Base):
         self.assertIn("could not find a recent photo", out)
 
 
+# ------------------------------------------------------------------ opening a chat
+class TestOpenChat(Base):
+    def test_spoken_sentences(self):
+        for said in ("Read the messages or open the licky chat in my WhatsApp.", "Open the clicky account.", "OK, open chat with Likky on whatsapp"):
+            got = mp.plus_fast(said)
+            self.assertEqual(got and got[1], "whatsapp_open_chat", said)
+        self.assertEqual(mp.plus_fast("OK, read my new messages in my WhatsApp.")[1], "whatsapp_unread")
+        for said in ("open the chat", "open my google account", "open notepad"):
+            got = mp.plus_fast(said)
+            self.assertTrue(not got or got[1] != "whatsapp_open_chat", said)
+
+    def test_a_misheard_name_still_finds_the_chat(self):
+        rows = ["Likky 6:11 pm https://www.instagram.com/reel/x", "PhonePe Business 3:16 pm Business Loan", "Vijay Sales Yesterday Dear"]
+        self.assertEqual(mp.close_chat_rows(rows, "licky"), [rows[0]])
+        self.assertEqual(mp.close_chat_rows(rows, "ravi"), [])
+
+    def test_opens_and_types_no_message(self):
+        self.wa.chats["Likky"] = {"unread": 0, "last": "hi", "msgs": []}
+        out = self.tools()["whatsapp_open_chat"]("licky")
+        self.assertEqual(out, "Opened the chat with Likky.")
+        self.assertEqual((self.wa.current, self.wa.sent), ("Likky", []))
+
+
 # ------------------------------------------------------------------ reading WhatsApp
 class TestReadWhatsApp(Base):
     def test_unread_is_spoken_and_clicks_nothing(self):
