@@ -1663,6 +1663,14 @@ def _clause(text, default_target=None):
 def fast_command(text):
     """Strict, instant command understanding for the common voice/typed commands. None = ask the model."""
     text = POLITE.sub("", text.strip())
+    if os.environ.get("AVENGERS_ROUTINES", "1") != "0":
+        try:   # Routines: "start my study setup", "close everything for the night", "create a routine called ..."
+            from team.routines import routines_fast
+            rt = routines_fast(text)
+            if rt:
+                return rt
+        except Exception as _e:
+            print(f"  [routine rules skipped: {_e}]")
     if os.environ.get("AVENGERS_PLANNER", "1") != "0":
         try:   # "what's in my planner", "add event ... at 5pm"
             from team.planner_agent import planner_fast
@@ -2453,7 +2461,8 @@ BRAIN_KEYWORDS = {
 # These need BRAIN_GROUPS / BRAIN_KEYWORDS / BRAIN_BASE, so they are loaded HERE. Before Phase 46 they were loaded too early,
 # failed with "no attribute BRAIN_GROUPS", and the agent then said it could not see the screen.
 for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", "media_tools"), ("AVENGERS_MESSAGING", "messaging"),
-                    ("AVENGERS_SCREEN_MIND", "screen_mind"), ("AVENGERS_DESK", "desk_hands"), ("AVENGERS_SYSTEM", "system_hands"), ("AVENGERS_PLANNER", "planner_agent")):
+                    ("AVENGERS_SCREEN_MIND", "screen_mind"), ("AVENGERS_DESK", "desk_hands"), ("AVENGERS_SYSTEM", "system_hands"), ("AVENGERS_PLANNER", "planner_agent"),
+                    ("AVENGERS_ROUTINES", "routines")):
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
