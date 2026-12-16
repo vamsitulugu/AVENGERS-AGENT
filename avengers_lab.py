@@ -88,6 +88,16 @@ class Life:
         return None
 
 
+def planner_action(d):
+    from pathlib import Path
+    from team import planner
+    core = BACKEND._m.core if BACKEND.ready else None
+    out = planner.handle(core.DATA_DIR if core else Path.home() / "avengers_data", d)
+    if core and out["reminders"] and "reminder_add" in core.TOOLS:
+        core.TOOLS["reminder_add"][0].start()   # make sure the background ringer is running
+    return out
+
+
 LIFE = Life()
 STATE = LabState()
 BACKEND = Backend(STATE)
@@ -96,7 +106,7 @@ ACTIONS = {
     "toggle": lambda d: BACKEND.toggle(d.get("name"), d.get("on")), "mic": lambda d: BACKEND.mic_button(),
     "answer": lambda d: BACKEND.answer(d.get("id"), d.get("ok") is True), "decide": lambda d: BACKEND.decide(d.get("id"), d.get("ok") is True),
     "cancel": lambda d: BACKEND.cancel(d.get("id")), "stop": lambda d: BACKEND.stop_toggle(), "autoscan": lambda d: BACKEND.auto_face(retry=d.get("retry") is True), "skipface": lambda d: BACKEND.skip_face(), "stopjob": lambda d: BACKEND.stop_job(), "clear": lambda d: BACKEND.clear() or {"ok": True},
-    "alive": lambda d: LIFE.alive(), "bye": lambda d: LIFE.goodbye(),
+    "planner": planner_action, "alive": lambda d: LIFE.alive(), "bye": lambda d: LIFE.goodbye(),
 }
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 

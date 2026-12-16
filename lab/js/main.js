@@ -16,7 +16,7 @@ import { createDirector } from './director.js';
 import { createQuality } from './quality.js?v=14';
 import { createFaceScan } from './facescan.js?v=2';
 import { createGlobeLink } from './globelink.js';
-import { createPanel } from './panel.js?v=16';
+import { createPanel } from './panel.js?v=17';
 import { AGENT_META, IDS, stationView } from './livestate.js';
 // Closing this window closes the whole app: tell the lab server we are alive, and say goodbye when the window closes
 // (a refresh says goodbye too, but comes straight back, so the server waits a few seconds before it quits).

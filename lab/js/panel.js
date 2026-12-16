@@ -1,4 +1,5 @@
 import { POWERS } from './powers.js';
+import { createPlanner } from './planner.js?v=1';
 import { foldTurns, foldLabel } from './chatfold.js?v=1';
 // The command centre: everything the old desktop window did, talking to lab_backend.py through avengers_lab.py.
 export function createPanel(focus, IDS, META) {
@@ -32,7 +33,7 @@ export function createPanel(focus, IDS, META) {
     IRON_MAN: 'M8 6l-6 6 6 6M16 6l6 6-6 6M14 4l-4 16', CAPTAIN: 'M8 4H5v17h14V4h-3M8 2h8v4H8zM8 11l2 2 3-4M8 17h8', SPIDER_MAN: 'M3 4h18v13H10l-5 4v-4H3zM8 10.500h.1M12 10.500h.1M16 10.500h.1',
     HULK: 'M13 2L4 14h7l-1 8 10-13h-7z', BLACK_WIDOW: 'M10 3a7 7 0 100 14 7 7 0 000-14zM15 15l6 6',
     Home: 'M3 11l9-8 9 8v10h-6v-6H9v6H3z', Agents: 'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-9 14-9 14 0M16 4a4 4 0 010 7M18 14c3 1 4 3 4 7', Commands: 'M2 6h20v12H2zM6 10h1M11 10h1M16 10h1M7 14h10',
-    Tasks: 'M4 4h16v17H4zM8 12l3 3 5-6', History: 'M4 12a8 8 0 108-8 8 8 0 00-7 4M4 3v5h5M12 8v5l3 2', Memory: 'M4 6c0-4 16-4 16 0s-16 4-16 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0',
+    Planner: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4', Tasks: 'M4 4h16v17H4zM8 12l3 3 5-6', History: 'M4 12a8 8 0 108-8 8 8 0 00-7 4M4 3v5h5M12 8v5l3 2', Memory: 'M4 6c0-4 16-4 16 0s-16 4-16 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0',
     Settings: 'M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3', 'Talk mode': 'M9 5a3 3 0 016 0v6a3 3 0 01-6 0zM5 11c0 9 14 9 14 0M12 18v4',
     'Spoken replies': 'M3 9h4l6-5v16l-6-5H3zM17 8c3 2 3 6 0 8', Telugu: 'M12 2a10 10 0 100 20 10 10 0 000-20zM2 12h20M12 2c-7 7-7 13 0 20 7-7 7-13 0-20', 'Auto-run voice': 'M7 4l13 8-13 8z',
     'Emergency stop': 'M12 3l10 18H2zM12 10v5M12 18v.5', Send: 'M3 11l18-8-8 18-2-8z', Bell: 'M6 17V10a6 6 0 0112 0v7l2 1H4zM10 21h4', Info: 'M12 2a10 10 0 100 20 10 10 0 000-20zM12 11v6M12 7v.5', Emblem: 'M12 1.500l9 5.200v10.600l-9 5.200-9-5.200V6.700zM12 7a5 5 0 100 10 5 5 0 000-10zM12 1.500V7M12 17v5.500', Logo: 'M12 2l9 3v7c0 5-4 8-9 10-5-2-9-5-9-10V5zM12 7l1.500 3.500 3.500.500-2.500 2.500.500 3.500-3-1.700-3 1.700.500-3.500L7 11l3.500-.500z' };
@@ -78,8 +79,9 @@ export function createPanel(focus, IDS, META) {
     if (name === 'History') { const a = await (await fetch('/api/audit')).json(); text = a.error || a.rows.join('\n'); }
     if (tab === name) { side.textContent = text || 'Nothing here yet.'; log.replaceChildren(side); }
   };
-  const nav = el('nav', {}, ...Object.entries({ Home: '🏠', Agents: '👥', Commands: '⌨', Tasks: '✅', History: '🕘', Memory: '🗄', Settings: '⚙' })
-    .map(([n, icon]) => (tabs[n] = btn(icon + ' ' + n, () => show(n)))), el('hr'), switchRow, el('hr'), stop);
+  const openPlanner = createPlanner();
+  const nav = el('nav', {}, ...Object.entries({ Home: '🏠', Agents: '👥', Commands: '⌨', Tasks: '✅', History: '🕘', Memory: '🗄', Planner: '📅', Settings: '⚙' })
+    .map(([n, icon]) => (tabs[n] = btn(icon + ' ' + n, () => (n === 'Planner' ? openPlanner() : show(n))))), el('hr'), switchRow, el('hr'), stop);
   for (const b of nav.querySelectorAll('button')) { const [, ...words] = b.textContent.split(' '); b.title = words.join(' '); b.replaceChildren(icon(b.title), el('span', { textContent: b.title })); }
   const input = el('input', { placeholder: 'Ask the team, or type /help…   (Ctrl+K)', maxLength: 2000 });
   const send = async () => {

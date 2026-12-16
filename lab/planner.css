@@ -1,0 +1,31 @@
+#planner{position:fixed;inset:24px;z-index:50;display:flex;flex-direction:column;background:#071020;color:#e6edf8;border:1px solid #1d4f91;border-radius:18px;box-shadow:0 0 40px #0a63ff55;font:14px 'Segoe UI',sans-serif;color-scheme:dark}
+#planner[hidden]{display:none}
+#planner *{box-sizing:border-box}
+#planner button,#planner input,#planner select{font:inherit;color:inherit;background:#0d1a30;border:1px solid #2c3b58;border-radius:8px;padding:8px 12px}
+#planner button{cursor:pointer}
+#planner :focus-visible{outline:2px solid #6fc3ff;outline-offset:2px}
+.pl-head{display:flex;flex-wrap:wrap;gap:16px;align-items:center;padding:14px 20px;border-bottom:1px solid #1d2a40}
+.pl-head h2{margin:0;font:700 26px Bahnschrift,'Segoe UI',sans-serif}
+.pl-tabs{display:flex;flex-wrap:wrap;gap:4px;flex:1}
+#planner .pl-tabs .on{background:#1255c4;border-color:#3b9dff}
+.pl-note{margin:0;padding:0 20px;color:#ffb4a9}
+.pl-body{overflow:auto;padding:8px 20px 20px}
+#planner h3{font:600 18px Bahnschrift,'Segoe UI',sans-serif;text-transform:capitalize;margin:12px 0}
+#planner ul{list-style:none;margin:0;padding:0}
+#planner li{--c:#e3b341;display:flex;gap:14px;align-items:center;padding:8px 12px;border-left:3px solid var(--c);margin-bottom:6px;background:#0b1730}
+#planner li.events{--c:#ff6b6b}#planner li.classes{--c:#3ddc84}
+#planner li span{flex:1;overflow-wrap:anywhere}#planner li time{font:600 18px Bahnschrift,sans-serif;color:var(--c)}
+#planner small,.pl-empty{color:#8fa1bd}
+#planner li.past{opacity:.5}
+#planner li.now{--c:#6fc3ff;background:none;border:0;border-top:2px solid var(--c);color:var(--c);padding:2px 0}
+#planner form{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}#planner form input:first-child{flex:1;min-width:180px}
+.pl-month{display:flex;justify-content:space-between;align-items:center}
+.pl-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:12px}
+#planner .pl-grid button{min-height:58px;text-align:left}
+#planner .pl-grid .today{border-color:#6fc3ff}#planner .pl-grid .sel{background:#10366e}
+.pl-grid em{display:block;font-size:11px;color:#ff8f8f}
+.pl-cards{display:flex;flex-wrap:wrap;gap:12px}.pl-cards section{border:1px solid #27344d;border-radius:12px;padding:0 16px 16px;min-width:240px}
+.pl-cards label{display:flex;gap:10px;padding:5px 0;margin-bottom:4px}
+.pl-week{display:grid;grid-template-columns:repeat(7,minmax(140px,1fr));gap:8px;overflow-x:auto}
+.pl-week .today h3{color:#6fc3ff}
+#planner .pl-week li{flex-direction:column;align-items:flex-start;gap:4px;padding:8px}
