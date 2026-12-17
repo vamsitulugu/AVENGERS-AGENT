@@ -138,15 +138,45 @@ def parse_action(raw, count, keys_fn=None):
     return None
 
 
+# The speech model often hears "reel" as wheel / real / rill / reals. These words are only read this way inside the short
+# next/previous commands below, never in normal talk.
+_REEL = r"(?:reels?|wheels?|reals?|rills?|reel's|shorts?|videos?|posts?)"
+_MOVE = r"(?:(?:go back|scroll|swipe|go|move|skip|play|show|give me|take me|switch)(?: down| up| on)?(?: to| onto)?\s+)?"
+_NEXT = re.compile(r"^" + _MOVE + r"(?:the |this |a )?(?:next|new|another)(?: one)?\s*" + _REEL + r"?$")
+_PREV = re.compile(r"^" + _MOVE + r"(?:the |this |a )?(?:previous|last|prior|back)(?: one)?\s*" + _REEL + r"?$")
+_PLAIN_REEL_WORD = re.compile(r"\b" + _REEL + r"\b")
+
+
+def reel_direction(low):
+    """'scroll next reel' / 'next wheel' / 'swipe up' / 'previous video' -> 'next' | 'previous' | None.
+    A bare 'next' or 'back' is NOT enough: it needs a reel word or a scroll/swipe verb, so normal talk is never hijacked."""
+    low = re.sub(r"\s+", " ", str(low or "").strip().lower()).rstrip(".!? ")
+    if low in ("swipe up", "swipe up to next", "scroll next one", "scroll to next one"):
+        return "next"
+    if low in ("swipe down", "scroll previous one", "scroll to previous one"):
+        return "previous"
+    if re.fullmatch(r"(?:skip|pass)(?: the| this| that)? " + _REEL, low):
+        return "next"
+    has_word = bool(_PLAIN_REEL_WORD.search(low)) or bool(re.match(r"^(?:scroll|swipe)\b", low))
+    if not has_word:
+        return None
+    if _PREV.match(low):
+        return "previous"
+    if _NEXT.match(low):
+        return "next"
+    return None
+
+
 def loop_fast(text):
     """Strict phrases -> (HERO, tool, args) or None. Only clear words, so normal talk is never hijacked."""
     t = re.sub(r"\s+", " ", str(text or "").strip()).rstrip(".!? ")
     t = re.sub(r"^(?:please|hey|ok|okay|can you|could you|will you)\s+", "", t, flags=re.I)
     t = re.sub(r"\s+(?:please|now|for me)$", "", t, flags=re.I)
     low = t.lower()
-    if re.fullmatch(r"(?:next|skip)(?: the| this)? (?:reel|reels|short|video)", low):
+    kind = reel_direction(low)
+    if kind == "next":
         return ("IRON_MAN", "quick_key", {"keys": "down", "what": "next reel"})
-    if re.fullmatch(r"(?:previous|last|go back to the previous|back to the previous)(?: the)? (?:reel|short|video)", low):
+    if kind == "previous":
         return ("IRON_MAN", "quick_key", {"keys": "up", "what": "previous reel"})
     m = re.match(r"^(?:do|try) (?:this|it) on (?:my |the )?(?:screen|laptop|computer|pc)\s*[:,\-]?\s*(.+)$", t, re.I) or \
         re.match(r"^(?:on|using) (?:my |the )?(?:screen|laptop|computer|pc)\s*[:,\-]?\s*(.+)$", t, re.I) or \
@@ -251,7 +281,10 @@ def make_tools(core, ui=None, decide=None, sleep=time.sleep):
         verdict = policy.decide(policy.UI_INPUT, "ui_hotkey", {"keys": k})[0]
         if verdict == "never":
             return f"BLOCKED: I never press {k}."
-        ui.hotkey(k)
+        try:
+            ui.hotkey(k)
+        except Exception as e:   # say the real reason, so a failure can be fixed from one screenshot
+            return f"ERROR: I could not press {k} in {str(w['title'])[:40]}: {type(e).__name__}: {str(e)[:120]}"
         return f"Pressed {k}" + (f" ({what})" if what else "") + f" in {str(w['title'])[:40]}. I cannot see the result, so tell me if it did not move."
 
     def do_task(goal: str) -> str:

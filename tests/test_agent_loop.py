@@ -91,6 +91,19 @@ class PureLogic(unittest.TestCase):
         self.assertIsNone(al.loop_fast("what is the next reel about"))
         self.assertIsNone(al.loop_fast("hello there"))
 
+
+    def test_voice_variants_of_next_reel_take_the_fast_path(self):
+        for said in ("Scroll next reel.", "Next wheel.", "next real", "swipe up", "scroll to the next one", "play next video", "Skip this reel please"):
+            call = al.loop_fast(said)
+            self.assertEqual(call and call[2]["keys"], "down", said)
+        for said in ("previous reel", "go back to the previous reel", "last wheel", "scroll previous one"):
+            call = al.loop_fast(said)
+            self.assertEqual(call and call[2]["keys"], "up", said)
+
+    def test_normal_talk_is_not_hijacked(self):
+        for said in ("next", "back", "what is the next train", "go back", "last night I slept late", "play some music", "open the next meeting notes"):
+            self.assertIsNone(al.loop_fast(said), said)
+
     def test_bank_titles(self):
         self.assertTrue(al.is_bank("SBI Net Banking - Chrome"))
         self.assertFalse(al.is_bank("Inbox - Gmail"))
@@ -183,3 +196,14 @@ class LoopBehaviour(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuickKeyErrors(unittest.TestCase):
+    def test_key_press_failure_names_the_reason(self):
+        ui = FakeUI([[]])
+        def boom(keys): raise RuntimeError("pyautogui blocked")
+        ui.hotkey = boom
+        _do, quick = al.make_tools(FakeCore(), ui=ui, sleep=lambda s: None)
+        out = quick("down", "next reel")
+        self.assertTrue(out.startswith("ERROR"))
+        self.assertIn("pyautogui blocked", out)
