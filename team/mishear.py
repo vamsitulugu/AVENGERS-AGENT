@@ -21,6 +21,11 @@ def fix_misheard(text):
     t = re.sub(r"\b((?:remove|delete|cancel|complete|finish|done with)\s+(?:task|reminder|alarm)(?:\s+number)?)\s+(to|too|for|fore|tree|free)\b",
                lambda m: f"{m.group(1)} " + {"to": "2", "too": "2", "for": "4", "fore": "4", "tree": "3", "free": "3"}[m.group(2).lower()],
                t, flags=re.I)
+    # Phase 68: names the speech model gets wrong after open / close ("Open Instagram and Macroom" = Chrome)
+    t = re.sub(r"\b(open|close|launch|start|quit|switch to|and|then)\s+(?:google\s+)?(?:macroom|macrome|macrom|crome|chrom|chroom|krome|kroom|chrome\s+browser)\b",
+               r"\1 chrome", t, flags=re.I)
+    t = re.sub(r"\b(open|go to|message)\s+((?!(?:sales|pie|bar|flow|gantt|org|wiki|line|birth|star|seating|size|stock|price|size|gold|food|bar)\b)\w+)\s+chart\s*[.!?]*$",
+               r"\1 \2 chat", t, flags=re.I)   # "open Licki chart" = "open Licki chat"
     return t
 
 

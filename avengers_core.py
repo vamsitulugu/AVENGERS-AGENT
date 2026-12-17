@@ -1715,10 +1715,24 @@ def fast_command(text):
     mp = re.match(r"^(?:in|into|on)\s+(?:the\s+)?(\w+)(?:\s+(?:window|app))?\s*[,.]?\s+(?=(?:type|write)\b)", text, re.I)
     if mp and mp.group(1).lower() in APPS:
         default_target, text = mp.group(1).lower(), text[mp.end():]
+    lst = re.match(r"^(open|launch|start|close|quit)\s+(.+?)[\s.!?]*$", text, re.I)
+    if lst and re.search(r"\s*,\s*|\s+and\s+", lst.group(2)) and not re.search(r"\b(type|write|then|in|on|with|for|to|folder|file|from)\b", lst.group(2), re.I):
+        items = [i.strip() for i in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", lst.group(2)) if i.strip()]
+        if 2 <= len(items) <= 5 and all(len(i.split()) <= 3 for i in items):
+            # Phase 68: "open instagram and chrome" = open instagram, open chrome: each one goes through the same instant rules as when said alone
+            each = [fast_command(f"{lst.group(1)} {i}") for i in items]
+            if all(each) and all(len(e) == 1 for e in each):
+                return [e[0] for e in each]
+            return None
     parts = [p for p in CLAUSE_SPLIT.split(text) if p and p.strip(" .,!?")]
-    calls = []
+    calls, verb = [], None
     for p in parts:
         c = _clause(p, default_target)
+        vm = re.match(r"\s*(open|launch|start|close|quit)\b", p, re.I)
+        if vm:
+            verb = vm.group(1).lower()
+        elif c is None and verb and 0 < len(p.split()) <= 3 and not re.search(r"\b(type|write|then|and)\b", p, re.I):
+            c = _clause(f"{verb} {p.strip(' .,!?')}", default_target)   # Phase 68: "open instagram and chrome" = open instagram, open chrome
         if c is None:
             if re.search(r"\b(type|write)\b", text, re.I) and \
                     not re.search(r"\b(file|folder|code|script|report|email|essay|letter|note|summary|program)\b", text, re.I):
@@ -1889,8 +1903,8 @@ def run_fast(calls, user_text, chat_log):
         actions.append((name, args, ok, result))
         if not ok:
             break
-        if name == "open_app":
-            time.sleep(1.0)
+        if name == "open_app" and (label, name, args) != calls[-1]:
+            time.sleep(1.0)   # only between two jobs: the next one needs the app to be there. A single open does not wait.
     if BRAIN_ON and actions and not actions[-1][2] and not actions[-1][3].startswith(("DENIED", "BLOCKED")):
         # a strict rule failed: do not report it as final. The Brain thinks about the whole request and tries another way.
         print(paint("  (that rule did not work, so the Brain takes the request and thinks about it)", "90"))
