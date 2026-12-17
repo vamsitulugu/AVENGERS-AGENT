@@ -1207,6 +1207,11 @@ def execute_tool(label, name, args, rule=False):
         LAST_APP = str(args.get("name", "notepad")).strip().lower()
     short = {k: (v[:80] + "..." if isinstance(v, str) and len(v) > 80 else v) for k, v in args.items()}
     log(f"[{label}] {name}({short}) -> {'OK' if ok else 'FAIL'}: {result[:120]!r}")
+    try:   # Phase 70: remember the app / site you opened or switched to last, so "go to that tab" works
+        from team import flow as _flow
+        _flow.note(name, args, ok)
+    except Exception:
+        pass
     return result, ok
 
 
@@ -1897,14 +1902,23 @@ def run_fast(calls, user_text, chat_log):
                 threading.Thread(target=say, args=(label, avengers_voice.ack_text(label, name, args)), daemon=True).start()
             except Exception:
                 pass
+        try:
+            from team import flow as _flow
+            _before = _flow.fg_title()
+        except Exception:
+            _flow, _before = None, ""
         result, ok = execute_tool(label, name, args, rule=True)
         first = result.strip().splitlines()[0][:160] if result.strip() else ""
         print(f"      -> {first}")
         actions.append((name, args, ok, result))
         if not ok:
             break
-        if name == "open_app" and (label, name, args) != calls[-1]:
-            time.sleep(1.0)   # only between two jobs: the next one needs the app to be there. A single open does not wait.
+        if name in ("open_app", "open_site") and (label, name, args) != calls[-1]:
+            # only between two jobs, and only until the new window is really in front (Phase 70), not a fixed second
+            if _flow:
+                _flow.settle(_before)
+            else:
+                time.sleep(1.0)
     if BRAIN_ON and actions and not actions[-1][2] and not actions[-1][3].startswith(("DENIED", "BLOCKED")):
         # a strict rule failed: do not report it as final. The Brain thinks about the whole request and tries another way.
         print(paint("  (that rule did not work, so the Brain takes the request and thinks about it)", "90"))
@@ -2496,7 +2510,7 @@ BRAIN_KEYWORDS = {
 for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", "media_tools"), ("AVENGERS_MESSAGING", "messaging"),
                     ("AVENGERS_SCREEN_MIND", "screen_mind"), ("AVENGERS_DESK", "desk_hands"), ("AVENGERS_SYSTEM", "system_hands"), ("AVENGERS_PLANNER", "planner_agent"),
                     ("AVENGERS_ROUTINES", "routines"), ("AVENGERS_VOICE_EDIT", "voice_edit"),
-                    ("AVENGERS_MESSAGING_PLUS", "messaging_plus"), ("AVENGERS_LOOP", "agent_loop")):
+                    ("AVENGERS_MESSAGING_PLUS", "messaging_plus"), ("AVENGERS_LOOP", "agent_loop"), ("AVENGERS_FLOW", "flow")):
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
