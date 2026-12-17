@@ -167,7 +167,8 @@ class Speech(unittest.TestCase):
             "4. Place a NeoPixel ring. [4]\nSources: [1] https://a.example; [2] https://b.example")
 
     def test_a_list_is_one_short_line(self):
-        s = fw.spoken_short(self.LIST)
+        self.assertEqual(fw.spoken_short(self.LIST), "I found 4 points. They are on your screen.")   # Phase 76.2: short by default
+        s = fw.spoken_short(self.LIST, read_first=True)
         self.assertTrue(s.startswith("I found 4 points. First, download or design"), s)
         self.assertNotIn("[", s)
         self.assertNotIn("Sources", s)
