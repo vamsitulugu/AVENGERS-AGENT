@@ -360,7 +360,8 @@ class VoiceRules(unittest.TestCase):
         self.assertEqual(self.rule("what time is it"), [("SPIDER_MAN", "get_time", {})])
 
     def test_garbage_key_phrase_is_refused_not_guessed(self):
-        self.assertEqual(self.rule("press the power button")[0][0], "SAY")
+        # "... button" means the on-screen button with that name (Phase 70b): it is clicked by name, never turned into a key press
+        self.assertEqual(self.rule("press the power button"), [("IRON_MAN", "click_named", {"name": "power", "kind": "button"})])
 
     def test_model_can_never_call_rule_only_tools(self):
         visible = {t for sp in self.core.SPECIALISTS.values() for t in sp["tools"]}

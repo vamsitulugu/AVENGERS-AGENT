@@ -433,8 +433,12 @@ class BrainPower(unittest.TestCase):
             return {"run_python": "exit code 0\nconverted 3 files"}.get(name, "ok"), True
         self.p = mock.patch.object(core, "execute_tool", fake_exec)
         self.p.start()
+        from team import cloud_brain   # never call the hosted brain from a test
+        self.p_net = mock.patch.object(cloud_brain, "configs", lambda: [])
+        self.p_net.start()
 
     def tearDown(self):
+        self.p_net.stop()
         self.p.stop()
 
     def run_with(self, script, text):

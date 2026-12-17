@@ -38,6 +38,14 @@ def norm(text):
 
 
 def clause_flow(clause, state=None):
+    """_clause_flow, minus the edit_do answers when voice edit is switched off (AVENGERS_VOICE_EDIT=0)."""
+    r = _clause_flow(clause, state)
+    if r and r[1] == "edit_do" and os.environ.get("AVENGERS_VOICE_EDIT", "1") == "0":
+        return None
+    return r
+
+
+def _clause_flow(clause, state=None):
     """One short clause -> (hero, tool, args) for the phrases that need 'that / it / there', else None."""
     state = STATE if state is None else state
     t = norm(clause)

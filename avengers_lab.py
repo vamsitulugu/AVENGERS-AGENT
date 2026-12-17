@@ -211,6 +211,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # Only the local desktop window may report events: loopback client, our own Host, and no browser Origin.
         if self.path != "/api/event" or self.client_address[0] != "127.0.0.1" or self.headers.get("Host") not in HOSTS \
                 or self.headers.get("Origin"):
+            # read the (small) body before refusing: closing with unread data makes Windows drop the connection, not send the 403
+            n = self.headers.get("Content-Length") or ""
+            if n.isdigit() and int(n) <= 16384:
+                self.rfile.read(int(n))
             return self._reply(403)
         try:
             n = int(self.headers.get("Content-Length") or 0)

@@ -146,10 +146,10 @@ def kill_tree(proc):
             pass
 
 
-def _run(argv, cwd, timeout, ctx, env=None):
+def _run(argv, cwd, timeout, ctx, env=None, encoding=None):
     try:
         proc = subprocess.Popen(argv, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, text=True, errors="replace", env=env,
+                                stdin=subprocess.DEVNULL, text=True, encoding=encoding, errors="replace", env=env,
                                 start_new_session=(sys.platform != "win32"))
     except FileNotFoundError as e:
         raise ActionError(f"cannot start: {e}")
@@ -259,7 +259,7 @@ def py_run(a, ctx):
     f.write_text(code, encoding="utf-8")
     _prune_scripts(d)
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    res, ok = _run([sys.executable, str(f)], cwd, _int(a.get("timeout"), 60, 1, 300), ctx, env=env)
+    res, ok = _run([sys.executable, str(f)], cwd, _int(a.get("timeout"), 60, 1, 300), ctx, env=env, encoding="utf-8")
     res["cwd"], res["script"] = str(cwd), str(f)
     hint = _missing_module_hint(res.get("output", "")) if not ok else ""
     if hint:

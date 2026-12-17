@@ -35,7 +35,7 @@ class Brain(unittest.TestCase):
         self.p = mock.patch.object(core, "execute_tool", fake_exec)
         self.p.start()
         from team import cloud_brain   # a brain_api.json on the laptop must never make these tests call the internet
-        self.p2 = mock.patch.object(cloud_brain, "config", lambda: None)
+        self.p2 = mock.patch.object(cloud_brain, "configs", lambda: [])
         self.p2.start()
 
     def tearDown(self):

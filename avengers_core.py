@@ -1681,6 +1681,14 @@ def fast_command(text):
         except Exception as _e:
             print(f"  [voice edit rules skipped: {_e}]")
     text = POLITE.sub("", text.strip())
+    if os.environ.get("AVENGERS_DEV_HERO", "1") != "0":
+        try:   # developer hero: "run my tests", "commit and push"
+            from team.dev_hero import dev_fast
+            dh = dev_fast(text)
+            if dh:
+                return dh
+        except Exception as _e:
+            print(f"  [dev hero rules skipped: {_e}]")
     if os.environ.get("AVENGERS_ROUTINES", "1") != "0":
         try:   # Routines: "start my study setup", "close everything for the night", "create a routine called ..."
             from team.routines import routines_fast
@@ -2515,7 +2523,8 @@ for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", 
                     ("AVENGERS_SCREEN_MIND", "screen_mind"), ("AVENGERS_DESK", "desk_hands"), ("AVENGERS_SYSTEM", "system_hands"), ("AVENGERS_PLANNER", "planner_agent"),
                     ("AVENGERS_ROUTINES", "routines"), ("AVENGERS_VOICE_EDIT", "voice_edit"),
                     ("AVENGERS_MESSAGING_PLUS", "messaging_plus"), ("AVENGERS_LOOP", "agent_loop"), ("AVENGERS_FLOW", "flow"),
-                    ("AVENGERS_FAST_UI", "fast_ui"), ("AVENGERS_FAST_WEB", "fast_web")):   # Phase 75: instant clicks (live screen map) + fast web answers
+                    ("AVENGERS_FAST_UI", "fast_ui"), ("AVENGERS_FAST_WEB", "fast_web"),
+                    ("AVENGERS_DEV_HERO", "dev_hero")):   # Phase 75: instant clicks (live screen map) + fast web answers
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
