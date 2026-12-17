@@ -388,13 +388,13 @@ class Env:
         from computer_service import ui
         if name == "?":
             names = []
-            for _, c in ui.walk(root, 8, 500):
+            for _, c in ui.walk_page(root, 8, 500):
                 d = ui.describe_control(c)
                 if d["name"] and d["type"] in ("Button", "Hyperlink", "MenuItem", "TabItem", "CheckBox", "ListItem") and d["name"] not in names:
                     names.append(d["name"])
             return names[:25]
         out = []
-        for _, c in ui.walk(root, 8, 800):
+        for _, c in ui.walk_page(root, 8, 800):
             d = ui.describe_control(c)
             if d["name"].strip().lower() == name.strip().lower() and d["type"] in ("Button", "Hyperlink", "MenuItem", "TabItem", "CheckBox", "ListItem", "RadioButton", "SplitButton"):
                 out.append(c)

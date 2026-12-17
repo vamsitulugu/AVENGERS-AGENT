@@ -20,14 +20,48 @@ def describe_control(c):
             "id": str(getattr(c, "AutomationId", "") or "")[:60]}
 
 
-def walk(root, max_depth=2, max_items=60):
-    """Breadth-first list of controls below root: [(depth, control)], capped."""
+def walk(root, max_depth=2, max_items=60, stop_at=(), max_seconds=0):
+    """Breadth-first list of controls below root: [(depth, control)], capped.
+    A control whose type is in stop_at is listed but not opened. max_seconds > 0 stops the walk when the time is up."""
+    import time
+    end = time.time() + max_seconds if max_seconds else 0
     out, q = [], deque((ch, 1) for ch in (root.GetChildren() or []))
-    while q and len(out) < max_items:
+    while q and len(out) < max_items and not (end and time.time() > end):
         c, d = q.popleft()
         out.append((d, c))
-        if d < max_depth:
+        if d < max_depth and str(getattr(c, "ControlTypeName", "") or "") not in stop_at:
             q.extend((ch, d + 1) for ch in (c.GetChildren() or []))
+    return out
+
+
+_HOLDERS = ("PaneControl", "WindowControl", "GroupControl", "CustomControl", "DocumentControl")
+
+
+def find_page(root, max_depth=16, max_nodes=700):
+    """The web page of a browser is a Document control that sits under many layers of panes, much deeper than walk() looks, so the
+    page's buttons and links were never found. Open only the layers that can hold it (never the toolbar buttons) and stop at the first Document."""
+    q, seen = deque((ch, 1) for ch in (root.GetChildren() or [])), 0
+    while q and seen < max_nodes:
+        c, d = q.popleft()
+        seen += 1
+        t = str(getattr(c, "ControlTypeName", "") or "")
+        if t == "DocumentControl":
+            return c
+        if d < max_depth and t in _HOLDERS:
+            q.extend((ch, d + 1) for ch in (c.GetChildren() or []))
+    return None
+
+
+def walk_page(root, max_depth=9, max_items=900, page_depth=24, page_items=2500, page_seconds=4.0):
+    """walk(), plus the inside of the page when the window is a browser: [(depth, control)]. The toolbar is walked as before; the page gets its own,
+    deeper walk with a time limit, so a huge page can never hold a command for more than a few seconds."""
+    out = walk(root, max_depth, max_items, stop_at=("DocumentControl",))
+    try:
+        doc = find_page(root)
+    except Exception:
+        doc = None
+    if doc is not None:
+        out.extend((max_depth + d, c) for d, c in walk(doc, page_depth, page_items, max_seconds=page_seconds))
     return out
 
 

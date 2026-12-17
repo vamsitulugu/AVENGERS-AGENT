@@ -205,7 +205,7 @@ class Env:
         from computer_service import ui
         root = auto.ControlFromHandle(int(ctypes.windll.user32.GetForegroundWindow()))
         out = []
-        for _, c in ui.walk(root, 9, 900):
+        for _, c in ui.walk_page(root, 9, 900):
             d = ui.describe_control(c)
             if d["name"].strip():
                 out.append((d["name"].strip(), d["type"], c))
