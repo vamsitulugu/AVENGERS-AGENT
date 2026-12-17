@@ -30,6 +30,20 @@ def _rms(block):
     return float(np.sqrt(np.mean(np.square(block)))) if len(block) else 0.0
 
 
+# Phase 72: set by the lab to a function that says "a yes/no question is waiting". While it is true, a short answer is cut after a
+# very short pause and read with the quick English-only path (no language detection, no beam search).
+ANSWER_PENDING = None
+ANSWER_SILENCE = float(os.environ.get("AVENGERS_ANSWER_SILENCE", "0.28"))
+ANSWER_MAX_SECONDS = 2.5
+
+
+def answer_pending():
+    try:
+        return bool(ANSWER_PENDING and ANSWER_PENDING())
+    except Exception:
+        return False
+
+
 # ============================================================== end-of-speech detection (pure logic)
 class Endpointer:
     """Feed 40 ms blocks. Returns None, ("start",), ("drop",) or ("utt", audio)."""
@@ -86,7 +100,10 @@ class Endpointer:
             self._pauses += 1
         speech_s = self._loud * BLOCK_SECONDS
         total_s = len(self._chunks) * BLOCK_SECONDS
-        if self._silent * BLOCK_SECONDS >= self.end_silence(speech_s) or total_s >= self.max_seconds:
+        need = self.end_silence(speech_s)
+        if self._silent * BLOCK_SECONDS >= ANSWER_SILENCE and speech_s <= 1.6 and need > ANSWER_SILENCE and answer_pending():
+            need = ANSWER_SILENCE    # a yes / no is short: do not wait for a thinking pause
+        if self._silent * BLOCK_SECONDS >= need or total_s >= self.max_seconds:
             import numpy as np
             chunks = self._chunks
             ok = speech_s >= self.min_speech
@@ -150,10 +167,12 @@ class Transcriber:
         from team import telugu as te
         import avengers_core as core
         t0 = time.time()
-        lang = self.detect(audio) if mode == "auto" else mode
-        prompt = te.TE_PROMPT if lang == "te" else core.WHISPER_HINT
-        use_vad = os.environ.get("AVENGERS_VAD", "1") != "0"
-        kw = dict(language=lang, beam_size=int(os.environ.get("AVENGERS_STT_BEAM", "4")), condition_on_previous_text=False, initial_prompt=prompt, temperature=0.0)
+        quick = len(audio) / RATE <= ANSWER_MAX_SECONDS and answer_pending()   # Phase 72: a yes / no answer
+        lang = "en" if quick else (self.detect(audio) if mode == "auto" else mode)
+        prompt = "yes, no, approve, deny, stop, cancel" if quick else (te.TE_PROMPT if lang == "te" else core.WHISPER_HINT)
+        use_vad = os.environ.get("AVENGERS_VAD", "1") != "0" and not quick
+        beam = 1 if quick else int(os.environ.get("AVENGERS_STT_BEAM", "4"))
+        kw = dict(language=lang, beam_size=beam, condition_on_previous_text=False, initial_prompt=prompt, temperature=0.0)
         try:
             segs, _ = self.load().transcribe(audio, vad_filter=use_vad, vad_parameters={"min_silence_duration_ms": 300}, **kw)
             segs = list(segs)

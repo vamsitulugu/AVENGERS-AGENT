@@ -207,6 +207,7 @@ class Backend:
             core.CONFIRM_HOOK = self._confirm_from_worker
             core.SPEAK_HOOK = self._speak_hook()  # always on, so the characters know when a hero is speaking (talk mode or not)
             m.voice_rules.ON_ASK = self._delete_ask
+            m.voice_engine.ANSWER_PENDING = lambda: bool(self._voice_pending())   # Phase 72: quick ears while a yes/no waits
             m.voice_rules.ON_DONE = self._delete_done
             self.version, self.model = core.VERSION, core.MODEL
             self.titles = {s["title"]: lb for lb, s in core.SPECIALISTS.items()}
@@ -990,7 +991,7 @@ class Backend:
         ok, _ = m.launcher.ensure_running()
         if ok:
             m.core.APPROVAL_PANEL = True
-            m.panel_logic.Watcher(self._on_approvals).start()
+            m.panel_logic.Watcher(self._on_approvals, interval=0.2).start()
             self.note("  Computer service ready. Permission requests appear in the Approvals card.")
         else:
             self.note("  Computer service could not start. Run start_computer_service.bat to see why. "

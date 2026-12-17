@@ -32,6 +32,9 @@ WIN = sys.platform == "win32"
 MAX_STEPS = max(1, min(int(os.environ.get("AVENGERS_LOOP_STEPS", "12") or 12), 25))
 MAX_CONTROLS = 70
 MAX_TEXT = 600
+STEP_PAUSE = float(os.environ.get("AVENGERS_LOOP_PAUSE", "0.3"))   # Phase 72: was 0.6 s after every step
+SEND_WORDS = re.compile(r"\b(send|post|reply|comment|share|publish|tweet|submit)\b", re.I)
+FINISH_AFTER_SEND = os.environ.get("AVENGERS_LOOP_FINISH_AFTER_SEND", "1") != "0"
 NAME_CHARS = 70
 CLICKABLE = {"Button", "Hyperlink", "MenuItem", "TabItem", "CheckBox", "RadioButton", "ListItem", "ComboBox", "SplitButton", "DataItem"}
 FIELDS = {"Edit", "ComboBox"}
@@ -224,7 +227,7 @@ def make_tools(core, ui=None, decide=None, sleep=time.sleep):
         user = f"Goal: {goal}\nWindow: {title}\nPage text: {text or '(none)'}\nControls:\n{shown}\nAlready done:\n{done}\nNext action?"
         msgs = [{"role": "system", "content": PROMPT}, {"role": "user", "content": user}]
         if os.environ.get("AVENGERS_LOOP_LOCAL", "0") == "1":
-            msg = core.call_model(msgs, None, model=getattr(core, "BRAIN_MODEL", None))
+            msg = core.call_model(msgs, None, opts={"num_predict": 160}, model=getattr(core, "BRAIN_MODEL", None))   # the action is one short line
         else:
             msg = core.brain_call(msgs, None)
         return (msg or {}).get("content", "") if isinstance(msg, dict) else str(msg or "")
@@ -328,6 +331,7 @@ def make_tools(core, ui=None, decide=None, sleep=time.sleep):
                 return f"NOT CONFIRMED: the window changed while I was thinking, so I did nothing. Done so far: {'; '.join(report) or 'nothing'}."
             node = idx.get(act.get("n"))
             name = norm(getattr(node, "name", "")) if node else ""
+            sent = False   # an approved send / post this step: the job is finished, no need to ask the Brain again
             if kind == "click":
                 if SECRET_FIELD.search(name):
                     return f"BLOCKED: '{name[:40]}' is for a secret. I never fill those: use Chrome's password fill or type it yourself, then say your goal again."
@@ -335,6 +339,7 @@ def make_tools(core, ui=None, decide=None, sleep=time.sleep):
                     shown = f" with the text \"{last_typed[1]}\"" if last_typed else ""
                     if not core.confirm(f"Click \"{name}\" in {title[:50]}{shown}?"):
                         return say_deny(f"click \"{name}\"")
+                    sent = bool(SEND_WORDS.search(name))
                 ui.click(node)
                 last_typed, label = None, f"clicked \"{name or 'control ' + str(act['n'])}\""
             elif kind == "type":
@@ -362,6 +367,7 @@ def make_tools(core, ui=None, decide=None, sleep=time.sleep):
                 if k == "enter" and last_typed and MESSAGE_BOX.search(last_typed[0]):
                     if not core.confirm(f"Press Enter in \"{last_typed[0][:40]}\" ({title[:40]}) to send: \"{last_typed[1]}\"?"):
                         return say_deny("press Enter")
+                    sent = True
                 elif verdict == "approval" and not core.confirm(f"Press {k} in {title[:50]}?"):
                     return say_deny(f"press {k}")
                 ui.hotkey(k)
@@ -384,7 +390,9 @@ def make_tools(core, ui=None, decide=None, sleep=time.sleep):
             report.append(label)
             hist.append(f"step {step}: {label}")
             prev = (sig, kind, label)
-            sleep(0.6)   # let the page react before it is read again
+            if sent and FINISH_AFTER_SEND:
+                return f"Done: {goal}. What I did: {'; '.join(report)}. I cannot see the result, so check the screen."
+            sleep(STEP_PAUSE)   # let the page react before it is read again
         return f"NOT CONFIRMED: I used all {MAX_STEPS} steps and the goal is not finished. Done: {'; '.join(report[-6:])}. Say continue, or give a smaller goal."
 
     return do_task, quick_key
