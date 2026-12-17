@@ -52,3 +52,4 @@ pypdf
 SpeechRecognition>=3.10
 faster-whisper
 sounddevice
+beautifulsoup4
