@@ -40,6 +40,15 @@ class FakeSD(types.SimpleNamespace):
 
 
 class DirectPlayer(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # the first decode imports faster-whisper, which takes seconds on Windows: do it here so it is not timed as playback
+        path = _wav(0.1)
+        try:
+            v._decode(path)
+        finally:
+            os.remove(path)
+
     def setUp(self):
         self.path = _wav(0.5)
         v._STOP.clear()
