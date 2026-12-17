@@ -226,13 +226,13 @@ def norm_rows(rows):
     return out
 
 
-def pool_search(query, backends, seconds=None):
+def pool_search(query, backends, seconds=None, judge=None):
     """Ask several engines AT THE SAME TIME.  -> (results, error, engine).  The first engine with 3 or more real links wins at once; slower engines are
     left behind.  If none gives real links, snippets without links are returned (the answer is then written from snippets only)."""
     seconds = SEARCH_SECONDS if seconds is None else seconds
     pool = ThreadPoolExecutor(max_workers=max(1, len(backends)))
     futs = {pool.submit(fn, query): name for name, fn in backends}
-    best, best_name, spare, spare_name, errors = [], "", [], "", []
+    best, best_name, spare, spare_name, errors, notes = [], "", [], "", [], []
     end = time.monotonic() + seconds
     try:
         pending = set(futs)
@@ -243,23 +243,58 @@ def pool_search(query, backends, seconds=None):
                     rows = norm_rows(f.result())
                 except Exception as e:
                     errors.append(f"{futs[f]}: {type(e).__name__}")
+                    notes.append(f"{futs[f]}:{type(e).__name__}")
                     continue
                 good = [r for r in rows if r["href"]]
+                if judge:
+                    kept = judge(good)
+                    notes.append(f"{futs[f]}:{len(kept)}/{len(rows)} relevant")
+                    good = kept
+                else:
+                    notes.append(f"{futs[f]}:{len(good)}/{len(rows)}")
                 if len(good) >= 3:
+                    _notes["engines"] = ", ".join(notes)
                     return good, "", futs[f]
                 if len(good) > len(best):
                     best, best_name = good, futs[f]
                 if not spare and any(r["body"] for r in rows):
-                    spare, spare_name = [dict(r, href="") for r in rows if r["body"]], futs[f]
+                    sp = [dict(r, href="") for r in rows if r["body"]]
+                    sp = judge(sp) if judge else sp
+                    if sp:
+                        spare, spare_name = sp, futs[f]
             if best and not pending:
                 break
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    notes += [f"{n}:slow" for n in futs.values() if not any(x.startswith(n + ":") for x in notes)]
+    _notes["engines"] = ", ".join(notes)
     if best:
         return best, "", best_name
     if spare:
         return spare, "", spare_name + " (snippets only)"
     return None, "ERROR: search returned nothing" + (" (" + "; ".join(errors[:3]) + ")" if errors else "") + ". Check the internet and say it again.", ""
+
+
+def relevant_rows(rows, words):
+    """Phase 76.1: keep only results whose title, snippet or address mention enough of the question's key words (an engine that answers with
+    unrelated pages must not win the race just because it was fast)."""
+    need = max(1, min(3, len(words) // 2))
+    out = []
+    for r in rows:
+        low = (r.get("title", "") + " " + r.get("body", "") + " " + r.get("href", "")).lower()
+        if sum(1 for w in words if w in low) >= need:
+            out.append(r)
+    return out
+
+
+def text_is_relevant(text, words):
+    need = max(1, min(2, len(words)))
+    low = str(text or "").lower()
+    return sum(1 for w in words if w in low) >= need
+
+
+NOT_FOUND = re.compile(r"\b(do(?:es)? not contain|not contain (?:any )?information|cannot find|can't find|no information|not mentioned)\b", re.I)
+_notes = {"engines": ""}
 
 
 def parse_ddg_html(html):
@@ -351,7 +386,8 @@ def make_tools(core, get=None, search=None, model=None, clock=time.time):
         backends = [(n, ddgs_backend(n)) for n in names]
         backends.append(("ddg-html", html_backend(lambda x: "https://html.duckduckgo.com/html/", parse_ddg_html, post=True)))
         backends.append(("bing-html", html_backend(lambda x: "https://www.bing.com/search?setlang=en&q=" + quote_plus(x), parse_bing_html)))
-        results, err, engine = pool_search(q, backends)
+        words = keywords(q)
+        results, err, engine = pool_search(q, backends, judge=lambda rows: relevant_rows(rows, words))
         _engine["name"] = engine
         return results, err
 
@@ -374,14 +410,15 @@ def make_tools(core, get=None, search=None, model=None, clock=time.time):
     model = model or default_model
 
     def read_pages(results, words):
-        picked = [r for r in results if url_ok(r.get("href", ""))][:MAX_PAGES + 2]
-        picked = picked[:MAX_PAGES]
+        picked = [r for r in results if url_ok(r.get("href", ""))][:MAX_PAGES + 2]   # 6 candidates: several sites block downloads, 3 good pages are enough
         out = {}
 
         def one(i, r):
             try:
                 text = best_passages(html_to_text(get(r["href"])), words)
             except Exception:
+                text = ""
+            if text and not text_is_relevant(text, words):   # a page that never mentions the question is not a source
                 text = ""
             if text:
                 out[i] = {"url": r["href"], "host": host_of(r["href"]), "title": norm(r.get("title"))[:90], "text": text}
@@ -444,12 +481,16 @@ def make_tools(core, get=None, search=None, model=None, clock=time.time):
         if not answer:
             answer = "The model is not answering right now, so here is what the best pages say: " + kept[0]["text"][:600]
         out = answer + "\n" + links_line(kept)
+        poor = bool(NOT_FOUND.search(answer)) or pages_read == 0
         t3 = clock()
         real = pages_read
         print(f"  [ask_web] search {t1 - t0:.1f}s ({engine or 'custom'}), read {real}/{len(picked)} pages {t2 - t1:.1f}s, answer {t3 - t2:.1f}s"
               + ("  [snippets only: no page was read]" if not real else ""))
+        if poor and _notes["engines"]:
+            print(f"  [ask_web] engines: {_notes['engines']}")
         with _lock:
-            _cache[key] = (clock(), out)
+            if not poor:   # Phase 76.1: a bad answer is never remembered: asking again searches again
+                _cache[key] = (clock(), out)
             while len(_cache) > 40:
                 _cache.popitem(last=False)
             _last.update(q=q, a=answer, t=clock(), base=(earlier.get("base") or earlier["q"]) if joined else q)
