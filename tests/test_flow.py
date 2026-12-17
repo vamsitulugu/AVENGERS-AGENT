@@ -29,6 +29,10 @@ class FakeEnv:
     def pointer(self): return (10, 20)
     def under(self, x, y): return self.under_
     def click_at(self, x, y): self.log.append(f"click@{x},{y}")
+    items = []
+    def controls(self): return self.items
+    def click_control(self, c): self.log.append(f"ctl:{c}")
+    def text_of(self, c): return {"code1": "print('hi')"}.get(c, str(c))
 
 
 def tools(env, core_=None):
@@ -77,7 +81,7 @@ class Rules(unittest.TestCase):
 class Tools(unittest.TestCase):
     def test_click_here_clicks_under_the_pointer(self):
         env = FakeEnv()
-        click_here, _h, _u = tools(env)
+        click_here = tools(env)[0]
         self.assertIn("Clicked", click_here())
         self.assertIn("click@10,20", env.log)
 
@@ -116,6 +120,58 @@ class Tools(unittest.TestCase):
         flow.WIN = True
         total = flow.settle("A", sleep=waits.append, title=lambda: next(titles))
         self.assertLess(total, 0.6)
+
+
+class Named(unittest.TestCase):
+    ITEMS = [("GitHub", "TabItem", "tab-gh"), ("Claude", "TabItem", "tab-cl"), ("Run", "Button", "btn-run"),
+             ("Run workflow", "Button", "btn-rw"), ("Send message", "Button", "btn-send"), ("Docs", "Hyperlink", "lnk-docs"),
+             ("Password", "Edit", "pw"), ("code", "Edit", "code1")]
+
+    def env(self, **kw):
+        e = FakeEnv(**kw); e.items = list(self.ITEMS); return e
+
+    def test_you_say_the_name_and_it_is_understood(self):
+        self.assertEqual(flow.clause_flow("go to github tab"), ("IRON_MAN", "goto_tab", {"name": "github"}))
+        self.assertEqual(flow.clause_flow("switch to the claude tab"), ("IRON_MAN", "goto_tab", {"name": "claude"}))
+        self.assertEqual(flow.clause_flow("click run button"), ("IRON_MAN", "click_named", {"name": "run", "kind": "button"}))
+        self.assertEqual(flow.clause_flow("click on the docs link"), ("IRON_MAN", "click_named", {"name": "docs", "kind": "link"}))
+        self.assertEqual(flow.clause_flow("copy the code"), ("IRON_MAN", "copy_named", {"name": "code"}))
+        self.assertIsNone(flow.clause_flow("go to next tab and"))   # not a name
+        self.assertIsNone(flow.clause_flow("press enter"))           # a key, not a button
+        self.assertEqual(flow.clause_flow("go to the next tab")[2], {"action": "next_tab"})
+
+    def test_goto_tab_clicks_the_matching_tab(self):
+        env = self.env(); out = tools(env)[3]("github")
+        self.assertIn("Switched", out); self.assertIn("ctl:tab-gh", env.log)
+
+    def test_goto_tab_falls_back_to_other_windows(self):
+        c = FakeCore(); c.TOOLS["window_do"] = (lambda **kw: "Brought notes to the front.", None)
+        out = tools(self.env(), c)[3]("notes")
+        self.assertEqual(out, "Brought notes to the front.")
+
+    def test_click_named_prefers_the_exact_name(self):
+        env = self.env(); out = tools(env)[4]("run", "button")
+        self.assertIn("Clicked", out); self.assertIn("ctl:btn-run", env.log)
+
+    def test_click_named_partial_name_and_ambiguity(self):
+        env = self.env(); tools(env)[4]("run workflow", "button")
+        self.assertIn("ctl:btn-rw", env.log)
+        e2 = FakeEnv(); e2.items = [("Save draft", "Button", "a"), ("Save as", "Button", "b")]
+        self.assertTrue(tools(e2)[4]("save", "button").startswith("ERROR"))
+        self.assertEqual(e2.log, [])
+
+    def test_click_named_asks_before_send_and_never_touches_secrets(self):
+        env, c = self.env(), FakeCore(); c.approve = False
+        self.assertTrue(tools(env, c)[4]("send message", "button").startswith("DENIED"))
+        self.assertEqual(env.log, [])
+        self.assertTrue(tools(self.env())[4]("password", "")[:7] == "BLOCKED")
+
+    def test_copy_named_copies_the_text(self):
+        env = self.env(); out = tools(env)[5]("code")
+        self.assertIn("Copied", out); self.assertEqual(env.clip, "print('hi')")
+
+    def test_copy_named_refuses_secret_boxes(self):
+        self.assertTrue(tools(self.env())[5]("password").startswith("BLOCKED"))
 
 
 def _plain(text):

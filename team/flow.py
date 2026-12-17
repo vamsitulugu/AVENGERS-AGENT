@@ -28,6 +28,7 @@ VERBS = (r"open|launch|start|close|go|come|switch|jump|click|press|tap|copy|past
 SPLIT = re.compile(r"(?:\s*[,.;]\s*|\s+)(?:(?:and\s+)?(?:then|after that|next)|and)\s+(?=(?:" + VERBS + r")\b)|\s*[,;]\s*(?=(?:" + VERBS + r")\b)", re.I)
 POLITE = re.compile(r"^(?:(?:please|hey|ok|okay|yeah|so|now|just|alright|then|and|can you|could you|would you)\s+)+", re.I)
 THAT = r"(?:that|this|it|there|here|the same)"
+RESERVED = {"button", "link", "icon", "menu", "option", "item", "checkbox", "next", "previous", "last", "new", "first", "home", "main", "start", "back", "forward", "same", "current", "a", "the", "all", "enter", "escape", "esc", "tab", "space", "delete", "backspace"}
 
 
 def norm(text):
@@ -62,6 +63,24 @@ def clause_flow(clause, state=None):
         return ("IRON_MAN", "edit_do", {"action": "previous_tab"})
     if re.fullmatch(r"select all(?: (?:the )?text)?", t):
         return ("IRON_MAN", "edit_do", {"action": "select_all"})
+    # ---- Phase 70b: the NAME you say (go to github tab / click run button / copy the code)
+    m = re.fullmatch(r"(?:go|switch|jump|come|move)(?: back)?(?: to)? (?:the |my )?(.+?) (?:tab|window)|open (?:the |my )?(.+?) tab", t)
+    if m:
+        name = (m.group(1) or m.group(2)).strip()
+        if name not in RESERVED and name not in ("that", "this", "it", "there"):
+            return ("IRON_MAN", "goto_tab", {"name": name})
+    m = re.fullmatch(r"(?:click|tap|hit|select|choose|press)(?: on)? (?:the |on |my )?(.+?)(?: (button|link|tab|icon|menu|option|item|checkbox))?", t)
+    if m:
+        name, kind = m.group(1).strip(), (m.group(2) or "")
+        said = t.split()[0]
+        if name not in RESERVED and not re.fullmatch(THAT, name) and len(name.split()) <= 5 and (kind or said in ("click", "tap")):
+            return ("IRON_MAN", "click_named", {"name": name, "kind": kind})
+    m = re.fullmatch(r"copy (?:the |this |my )?(.+?)(?: (?:to|into|in) (?:my |the )?clipboard)?", t)
+    if m:
+        name = m.group(1).strip()
+        if name not in RESERVED and not re.fullmatch(THAT, name) and len(name.split()) <= 3 and \
+                not re.search(r"\b(file|files|folder|folders|document|everything|all|from|into|to|paste|selection|selected|text)\b", name):
+            return ("IRON_MAN", "copy_named", {"name": name})
     return None
 
 
@@ -179,6 +198,37 @@ class Env:
         from computer_service import ui
         ui._pag().click(x, y)
 
+    def controls(self):
+        """[(name, kind, control)] for the window in front (buttons, links, tabs, menus, boxes and text)."""
+        import ctypes
+        import uiautomation as auto
+        from computer_service import ui
+        root = auto.ControlFromHandle(int(ctypes.windll.user32.GetForegroundWindow()))
+        out = []
+        for _, c in ui.walk(root, 9, 900):
+            d = ui.describe_control(c)
+            if d["name"].strip():
+                out.append((d["name"].strip(), d["type"], c))
+        return out
+
+    def click_control(self, c):
+        try:
+            c.GetInvokePattern().Invoke()
+        except Exception:
+            try:
+                c.GetSelectionItemPattern().Select()
+            except Exception:
+                c.Click(simulateMove=False)
+
+    def text_of(self, c):
+        try:
+            v = c.GetValuePattern().Value
+            if v:
+                return str(v)
+        except Exception:
+            pass
+        return str(c.Name or "")
+
 
 def origin_of(url):
     m = re.match(r"^\s*(https?://[^/\s?#]+)", str(url or ""), re.I)
@@ -202,6 +252,81 @@ def make_tools(core, env=None, sleep=time.sleep):
         if policy.window_blocked(title):
             return None, f"BLOCKED: '{title[:40]}' is a system tool, so I do not send keys or clicks there."
         return title, ""
+
+    KINDS = {"button": ("Button", "SplitButton"), "link": ("Hyperlink",), "tab": ("TabItem",), "menu": ("MenuItem",), "icon": ("Button", "ListItem", "Image"),
+             "checkbox": ("CheckBox",), "option": ("MenuItem", "ListItem", "RadioButton", "CheckBox"), "item": ("ListItem", "MenuItem", "DataItem")}
+    CLICKABLE_KINDS = ("Button", "SplitButton", "Hyperlink", "TabItem", "MenuItem", "CheckBox", "RadioButton", "ListItem", "DataItem")
+
+    def find(name, kind="", anything=False):
+        """Controls named like what you said, best match first: exact name, then starts with it, then contains it as whole words.
+        -> (list of (name, type, control), tier) with only the best tier that has any hit."""
+        want = re.sub(r"\s+", " ", str(name).lower()).strip()
+        types = KINDS.get(kind) or (None if anything else CLICKABLE_KINDS)
+        pool = [(n, k, c) for n, k, c in env.controls() if types is None or k in types]
+        tiers = (lambda n: n.lower() == want, lambda n: n.lower().startswith(want),
+                 lambda n: re.search(r"(?<![a-z0-9])" + re.escape(want) + r"(?![a-z0-9])", n.lower()) is not None)
+        for fn in tiers:
+            hit = [x for x in pool if fn(x[0])]
+            if hit:
+                return hit, fn
+        return [], None
+
+    def goto_tab(name: str) -> str:
+        title, err = guard()
+        if err:
+            return err
+        hits = find(name, "tab")[0] if BROWSER_TITLE.search(title) else []
+        distinct = sorted({h[0] for h in hits})
+        if len(distinct) == 1:
+            env.click_control(hits[0][2])
+            STATE["target"] = str(name).lower()
+            return f"Switched to the {distinct[0][:50]} tab."
+        if len(distinct) > 1:
+            return f"ERROR: {len(distinct)} tabs match \"{name}\" ({'; '.join(d[:25] for d in distinct[:3])}). Say a more exact name."
+        tool = core.TOOLS.get("window_do")   # not a tab in this window: maybe another window
+        if not tool:
+            return f"ERROR: I see no tab called \"{name}\"."
+        out = str(tool[0](action="focus", target=name))
+        if not out.startswith(("ERROR", "BLOCKED", "DENIED")):
+            STATE["target"] = str(name).lower()
+        return out
+
+    def click_named(name: str, kind: str = "") -> str:
+        title, err = guard()
+        if err:
+            return err
+        nm = re.sub(r"\s+", " ", str(name)).strip()
+        if SECRET_FIELD.search(nm):
+            return f"BLOCKED: '{nm[:40]}' is for a secret. I never click or fill those: do it yourself."
+        hits, _ = find(nm, kind)
+        names = sorted({h[0] for h in hits})
+        if not hits:
+            return f"ERROR: I see no {kind or 'button, link or menu item'} called \"{nm}\" in {title[:40]}. Say: what can I click."
+        if len(names) > 1:
+            return f"ERROR: {len(names)} things match \"{nm}\" ({'; '.join(n[:25] for n in names[:3])}). Say the exact name."
+        label = names[0]
+        if (RISKY.search(label) or RISKY.search(nm)) and not core.confirm(f"Click \"{label[:60]}\" in {title[:50]}?"):
+            return "DENIED: you did not approve, so I did not click it."
+        env.click_control(hits[0][2])
+        return f"Clicked \"{label[:60]}\" in {title[:40]}."
+
+    def copy_named(name: str) -> str:
+        title, err = guard()
+        if err:
+            return err
+        hits, _ = find(name, "", anything=True)
+        names = sorted({h[0] for h in hits})
+        if not hits:
+            return f"ERROR: I see nothing called \"{name}\" in {title[:40]} to copy."
+        if len(names) > 1:
+            return f"ERROR: {len(names)} things match \"{name}\" ({'; '.join(n[:25] for n in names[:3])}). Say the exact name."
+        text = env.text_of(hits[0][2])
+        if SECRET_FIELD.search(hits[0][0]):
+            return "BLOCKED: that is a secret box, so I do not copy it."
+        if not text.strip():
+            return f"ERROR: \"{names[0][:40]}\" has no text I can copy."
+        env.clip_set(text)
+        return f"Copied \"{text.strip()[:60]}\" to the clipboard."
 
     def click_here() -> str:
         title, err = guard()
@@ -272,7 +397,7 @@ def make_tools(core, env=None, sleep=time.sleep):
             env.clip_set(old or "")
         return f"Went to the home page: {home}"
 
-    return click_here, go_home, copy_url
+    return click_here, go_home, copy_url, goto_tab, click_named, copy_named
 
 
 S = {"type": "string"}
@@ -280,8 +405,11 @@ SPEC = {
     "click_here": ("Click the control under the mouse pointer in the app in front (the user points, then says 'click that'). Asks approval for send, post, delete or pay.", {}, []),
     "go_home": ("Go to the home page of the website in the browser tab in front (or the AVENGERS Home screen if AVENGERS is in front).", {}, []),
     "copy_url": ("Copy the address of the browser tab in front to the clipboard.", {}, []),
+    "goto_tab": ("Switch to the browser tab (or window) with this name. name = words from the tab title.", {"name": S}, ["name"]),
+    "click_named": ("Click a button, link, tab or menu item by the name on it (partial names work). kind = button, link, tab, menu or empty. Asks approval for send, post, delete or pay.", {"name": S, "kind": S}, ["name"]),
+    "copy_named": ("Copy the text of a named item on screen to the clipboard.", {"name": S}, ["name"]),
 }
-ORDER = ("click_here", "go_home", "copy_url")
+ORDER = ("click_here", "go_home", "copy_url", "goto_tab", "click_named", "copy_named")
 
 
 def install(core):
