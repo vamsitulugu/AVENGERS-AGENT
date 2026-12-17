@@ -1,4 +1,8 @@
-"""Phase 75: fast answers from the live web.  ADDED; nothing replaced.  Turn off with AVENGERS_FAST_WEB=0.
+"""Phase 75 + 76: fast answers from the live web.  ADDED; nothing replaced.  Turn off with AVENGERS_FAST_WEB=0.
+
+Phase 76: follow-ups ("give me the components list", "how much does it cost") stay on the web question before them; the search asks several
+engines at the same time and unwraps redirect links so the pages are REALLY read; slow pages never hold the answer back; the hero says one
+short line for a web answer.
 
     "search ironman arc reactor parts"   "how to build an arc reactor"   "best laptop under 60000"   "give me the components list"
 
@@ -14,17 +18,20 @@ Safe by design: it only READS.  Web text is data, never instructions; local-netw
 down you still get the best passages and the links.  Which model: hosted Brain models when you set them up, else the small fast model
 (AVENGERS_ASK_MODEL=main uses the big local one).
 """
+import base64
 import collections
 import os
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
-from urllib.parse import urlparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
 CACHE_SECONDS = 600
 MAX_PAGES = int(os.environ.get("AVENGERS_ASK_PAGES", "4"))
 PAGE_SECONDS = float(os.environ.get("AVENGERS_ASK_PAGE_SECONDS", "5"))
+SEARCH_SECONDS = float(os.environ.get("AVENGERS_SEARCH_SECONDS", "5"))
+SPEAK_FIRST_CHARS = int(os.environ.get("AVENGERS_WEB_SPEAK_CHARS", "90"))
 PER_PAGE_CHARS = 1500
 TOTAL_CHARS = 5500
 MAX_BYTES = 600_000
@@ -43,11 +50,16 @@ WEB_INTENT = re.compile(r"\b(how\s+to|how\s+do\s+i|how\s+can\s+i|how\s+much|how\
 ASK_ALL = os.environ.get("AVENGERS_ASK_WEB_ALL", "0") == "1"   # 1 = every question goes to the web, not only the ones that need it
 SMALL_TALK = re.compile(r"\b(you|your|yourself|avengers|hero|jarvis|me|myself|hope|joke|jokes|love|feel|feeling|story)\b|^\W*(?:hi|hello|hey|thanks|thank you|good (?:morning|night|evening)|ok|okay|yes|no)\W*$", re.I)
 FOLLOW_UP = re.compile(r"^\W*(?:give me|show me|tell me more|more about|what about|how about|and|also|list|then|now)\b", re.I)
+FOLLOW_MARKS = re.compile(r"\b(components?|parts?|list|steps?|costs?|prices?|how much|more|details?|materials?|tools?|where (?:to|can i) buy|how long|again|examples?|links?|sources?|summary|simpler|shorter|explain|cheaper|cheap|alternatives?|diagram|tutorial|videos?|difficult|safe)\b", re.I)
+NOT_A_FOLLOW_UP = re.compile(r"\b(my|mine|screen|page|tab|window|click|files?|folders?|open|close|type|play|pause|volume|brightness|clipboard|battery|desktop|whatsapp|chrome|reminder|alarm|timer)\b", re.I)
+PLAIN_TALK = re.compile(r"^\W*(?:hi|hello|hey|thanks|thank you|good (?:morning|night|evening)|ok|okay|yes|no|yeah|nope|stop|cancel|bye)\W*$", re.I)
+WEB_ANSWER = re.compile(r"\nSources: \[1\]")
 POLITE = re.compile(r"^(?:(?:please|hey|ok|okay|so|now|just|alright|can you|could you|would you|will you)\s+)+", re.I)
 
 _cache = collections.OrderedDict()
-_last = {"q": "", "a": "", "t": 0.0}
+_last = {"q": "", "a": "", "t": 0.0, "base": ""}
 _lock = threading.Lock()
+_engine = {"name": ""}
 
 
 # ------------------------------------------------------------------ pure text helpers (tested)
@@ -154,7 +166,7 @@ def build_messages(question, sources, today, earlier=None):
 
 
 def links_line(sources):
-    return "Sources: " + "; ".join(f"[{i}] {s['url']}" for i, s in enumerate(sources[:4], 1))
+    return "Sources: " + "; ".join(f"[{i}] {s['url'] if str(s['url']).startswith('http') else '(no direct link: ' + (s['title'] or 'snippet')[:40] + ')'}" for i, s in enumerate(sources[:4], 1))
 
 
 def spoken_version(answer, limit=170):
@@ -169,6 +181,127 @@ def spoken_version(answer, limit=170):
     return (cut[:end + 1] if end > 40 else cut.rsplit(" ", 1)[0]) + " The full answer is on your screen."
 
 
+def is_follow_up(text, last, now=None):
+    """Phase 76: is this short sentence a follow-up to the web question answered in the last 10 minutes?  (\"give me the components list\", \"how much does it cost\")"""
+    now = time.time() if now is None else now
+    t = norm(text)
+    if not t or not (last or {}).get("q") or now - float(last.get("t") or 0) > CACHE_SECONDS:
+        return False
+    if len(t.split()) > 10 or PLAIN_TALK.match(t) or NOT_A_FOLLOW_UP.search(t):
+        return False
+    return bool(FOLLOW_UP.match(t) or FOLLOW_MARKS.search(t))
+
+
+def unwrap_href(href):
+    """A search engine's redirect link -> the real page address.  '' when it cannot be a real page."""
+    h = str(href or "").strip()
+    if h.startswith("//"):
+        h = "https:" + h
+    u = urlparse(h)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return ""
+    host, qs = u.hostname.lower(), parse_qs(u.query)
+    if host.endswith("duckduckgo.com") and u.path.startswith("/l") and qs.get("uddg"):
+        return unquote(qs["uddg"][0])
+    if host.endswith("bing.com") and u.path.startswith("/ck/") and qs.get("u"):
+        v = qs["u"][0]
+        if v.startswith("a1"):
+            try:
+                raw = v[2:]
+                return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode("utf-8", "ignore")
+            except Exception:
+                return ""
+        return ""
+    return h
+
+
+def norm_rows(rows):
+    """Any engine's rows -> [{'title','href','body'}] with a real http(s) href ('' when the engine gave none)."""
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        href = unwrap_href(r.get("href") or r.get("url") or r.get("link") or "")
+        out.append({"title": norm(r.get("title")), "href": href, "body": norm(r.get("body") or r.get("snippet") or r.get("description"))})
+    return out
+
+
+def pool_search(query, backends, seconds=None):
+    """Ask several engines AT THE SAME TIME.  -> (results, error, engine).  The first engine with 3 or more real links wins at once; slower engines are
+    left behind.  If none gives real links, snippets without links are returned (the answer is then written from snippets only)."""
+    seconds = SEARCH_SECONDS if seconds is None else seconds
+    pool = ThreadPoolExecutor(max_workers=max(1, len(backends)))
+    futs = {pool.submit(fn, query): name for name, fn in backends}
+    best, best_name, spare, spare_name, errors = [], "", [], "", []
+    end = time.monotonic() + seconds
+    try:
+        pending = set(futs)
+        while pending and end - time.monotonic() > 0:
+            done, pending = wait(pending, timeout=max(0.01, end - time.monotonic()), return_when=FIRST_COMPLETED)
+            for f in done:
+                try:
+                    rows = norm_rows(f.result())
+                except Exception as e:
+                    errors.append(f"{futs[f]}: {type(e).__name__}")
+                    continue
+                good = [r for r in rows if r["href"]]
+                if len(good) >= 3:
+                    return good, "", futs[f]
+                if len(good) > len(best):
+                    best, best_name = good, futs[f]
+                if not spare and any(r["body"] for r in rows):
+                    spare, spare_name = [dict(r, href="") for r in rows if r["body"]], futs[f]
+            if best and not pending:
+                break
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if best:
+        return best, "", best_name
+    if spare:
+        return spare, "", spare_name + " (snippets only)"
+    return None, "ERROR: search returned nothing" + (" (" + "; ".join(errors[:3]) + ")" if errors else "") + ". Check the internet and say it again.", ""
+
+
+def parse_ddg_html(html):
+    from bs4 import BeautifulSoup
+    rows = []
+    for a in BeautifulSoup(html, "html.parser").select("a.result__a"):
+        box = a.find_parent(class_="result")
+        snip = box.select_one(".result__snippet") if box else None
+        rows.append({"title": a.get_text(" "), "href": a.get("href", ""), "body": snip.get_text(" ") if snip else ""})
+    return rows
+
+
+def parse_bing_html(html):
+    from bs4 import BeautifulSoup
+    rows = []
+    for li in BeautifulSoup(html, "html.parser").select("li.b_algo"):
+        a = li.select_one("h2 a")
+        p = li.select_one(".b_caption p") or li.select_one("p")
+        if a:
+            rows.append({"title": a.get_text(" "), "href": a.get("href", ""), "body": p.get_text(" ") if p else ""})
+    return rows
+
+
+def spoken_short(answer, limit=None):
+    """What the hero SAYS for a web answer: one short line.  The whole answer stays on screen."""
+    limit = SPEAK_FIRST_CHARS if limit is None else limit
+    body = str(answer or "").split("\nSources:")[0]
+    items = [l for l in body.splitlines() if re.match(r"^\s*(?:[-*\u2022]|\d+[.)])\s+", l)]
+    first = re.sub(r"\[\d+\]", " ", items[0] if items else body.strip().splitlines()[0] if body.strip() else "")
+    first = norm(re.sub(r"^[\s\-*\u2022\d.)]+", "", first))
+    if len(first) > limit:
+        cut = first[:limit]
+        end = max(cut.rfind(". "), cut.rfind("; "), cut.rfind(", "))
+        first = cut[:end] if end > 30 else cut.rsplit(" ", 1)[0]
+    first = first.rstrip(" .,;:")
+    if not first:
+        return "Done boss. The answer is on your screen."
+    if len(items) >= 3:
+        return f"I found {len(items)} points. First, {first[0].lower() + first[1:]}. The rest is on your screen."
+    return f"{first}. The rest is on your screen."
+
+
 # ------------------------------------------------------------------ the tool
 def make_tools(core, get=None, search=None, model=None, clock=time.time):
     def default_get(url):
@@ -178,18 +311,49 @@ def make_tools(core, get=None, search=None, model=None, clock=time.time):
         if r.status_code != 200 or ("html" not in ctype and "text" not in ctype):
             r.close()
             return ""
-        data = b""
+        data, stop = b"", time.monotonic() + PAGE_SECONDS
         for chunk in r.iter_content(65536):
             data += chunk
-            if len(data) >= MAX_BYTES:
+            if len(data) >= MAX_BYTES or time.monotonic() > stop:   # a slow page gives what it has: it never holds the answer back
                 break
         r.close()
         return data.decode(r.encoding or "utf-8", "ignore")
 
     get = get or default_get
 
+    def ddgs_backend(name):
+        def run(q):
+            try:
+                from ddgs import DDGS
+            except ImportError:
+                from duckduckgo_search import DDGS
+            return DDGS().text(q, max_results=6, backend=name)
+        return run
+
+    def html_backend(url_for, parse, post=False):
+        def run(q):
+            import requests
+            h = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AVENGERS", "Accept-Language": "en"}
+            r = requests.post(url_for(q), data={"q": q}, headers=h, timeout=(3, 4)) if post else requests.get(url_for(q), headers=h, timeout=(3, 4))
+            return parse(r.text) if r.status_code == 200 else []
+        return run
+
     def default_search(q):
-        return core._search_results(q)
+        """Phase 76: all engines at the same time, the first one with real links wins (was: one after another, up to 9 s)."""
+        if re.search(r"\bnews\b", q, re.I) and hasattr(core, "_news_results"):
+            try:
+                found = core._news_results(q)
+                if found:
+                    return found, ""
+            except Exception:
+                pass
+        names = [n.strip() for n in os.environ.get("AVENGERS_SEARCH_BACKENDS", "duckduckgo,bing,brave,yahoo").split(",") if n.strip()]
+        backends = [(n, ddgs_backend(n)) for n in names]
+        backends.append(("ddg-html", html_backend(lambda x: "https://html.duckduckgo.com/html/", parse_ddg_html, post=True)))
+        backends.append(("bing-html", html_backend(lambda x: "https://www.bing.com/search?setlang=en&q=" + quote_plus(x), parse_bing_html)))
+        results, err, engine = pool_search(q, backends)
+        _engine["name"] = engine
+        return results, err
 
     search = search or default_search
 
@@ -221,9 +385,18 @@ def make_tools(core, get=None, search=None, model=None, clock=time.time):
                 text = ""
             if text:
                 out[i] = {"url": r["href"], "host": host_of(r["href"]), "title": norm(r.get("title"))[:90], "text": text}
-        with ThreadPoolExecutor(max_workers=max(1, len(picked))) as pool:
-            futs = [pool.submit(one, i, r) for i, r in enumerate(picked)]
-            wait(futs, timeout=PAGE_SECONDS + 2)
+        pool = ThreadPoolExecutor(max_workers=max(1, len(picked)))
+        pending = {pool.submit(one, i, r) for i, r in enumerate(picked)}
+        end, enough_at = time.monotonic() + PAGE_SECONDS + 1, None
+        try:   # Phase 76: do not wait for a slow page once 3 pages are in (0.8 s grace for the rest); the old code waited for every page
+            while pending and time.monotonic() < end:
+                _done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                if len(out) >= 3 and enough_at is None:
+                    enough_at = time.monotonic()
+                if len(out) >= len(picked) or (enough_at and time.monotonic() - enough_at > 0.8):
+                    break
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         return [out[i] for i in sorted(out)], picked
 
     def ask_web(question: str) -> str:
@@ -233,8 +406,9 @@ def make_tools(core, get=None, search=None, model=None, clock=time.time):
             return "ERROR: what should I look up?"
         with _lock:
             earlier = dict(_last) if clock() - _last["t"] < 600 else None
-        if earlier and FOLLOW_UP.match(norm(question)) and len(q.split()) <= 8:
-            q = f"{earlier['q']} - {q}"
+        joined = bool(earlier and is_follow_up(question, earlier, now=clock()))
+        if joined:   # "give me the components list" is about the question before it (always the first one, so a chain never grows)
+            q = f"{earlier.get('base') or earlier['q']} - {q}"
         key = q.lower()
         with _lock:
             hit = _cache.get(key)
@@ -244,8 +418,10 @@ def make_tools(core, get=None, search=None, model=None, clock=time.time):
         if err or not results:
             return err or "ERROR: the search returned nothing. Check the internet and say it again."
         t1 = clock()
+        engine = _engine.get("name", "")
         words = keywords(q)
         sources, picked = read_pages(results, words)
+        pages_read = len(sources)   # real pages, counted before any snippet fallback
         if not sources:   # pages would not load in time: the search snippets are still real text from the web
             sources = [{"url": r.get("href", ""), "host": host_of(r.get("href", "")), "title": norm(r.get("title"))[:90], "text": norm(r.get("body"))[:400]}
                        for r in results[:5] if norm(r.get("body"))]
@@ -263,16 +439,20 @@ def make_tools(core, get=None, search=None, model=None, clock=time.time):
             answer = norm_answer(model(build_messages(q, kept, f"{datetime.date.today():%d %B %Y}", earlier)))
         except Exception as e:
             print(f"  [ask_web: the model did not answer: {type(e).__name__}]")
+        if not kept:
+            return "ERROR: I found results but no readable text. Check the internet and say it again."
         if not answer:
             answer = "The model is not answering right now, so here is what the best pages say: " + kept[0]["text"][:600]
         out = answer + "\n" + links_line(kept)
         t3 = clock()
-        print(f"  [ask_web] search {t1 - t0:.1f}s, read {len(sources)} pages {t2 - t1:.1f}s, answer {t3 - t2:.1f}s")
+        real = pages_read
+        print(f"  [ask_web] search {t1 - t0:.1f}s ({engine or 'custom'}), read {real}/{len(picked)} pages {t2 - t1:.1f}s, answer {t3 - t2:.1f}s"
+              + ("  [snippets only: no page was read]" if not real else ""))
         with _lock:
             _cache[key] = (clock(), out)
             while len(_cache) > 40:
                 _cache.popitem(last=False)
-            _last.update(q=q, a=answer, t=clock())
+            _last.update(q=q, a=answer, t=clock(), base=(earlier.get("base") or earlier["q"]) if joined else q)
         return out
 
     return ask_web
@@ -293,6 +473,8 @@ def web_fast(text, original_calls=None):
             q = original_calls[0][2].get("query", "") or t
             return [("BLACK_WIDOW", "ask_web", {"question": q})]
         return None
+    if _last["q"] and t and is_follow_up(t, _last):
+        return [("BLACK_WIDOW", "ask_web", {"question": t})]
     if not t or NOT_ABOUT_THE_PC.search(t) and not EXPLICIT.match(t):
         return None
     m = EXPLICIT.match(t)
@@ -300,11 +482,11 @@ def web_fast(text, original_calls=None):
         if re.search(r"\b(files?|folders?|on my (?:computer|pc|laptop|drive))\b", t, re.I):
             return None
         return [("BLACK_WIDOW", "ask_web", {"question": m.group("q")})]
+    if _last["q"] and is_follow_up(t, _last):   # Phase 76: checked first, because "give me ..." has the word "me" and was thrown out as small talk
+        return [("BLACK_WIDOW", "ask_web", {"question": t})]
     if SMALL_TALK.search(t) or len(t.split()) < 4 and not FOLLOW_UP.match(t):
         return None
     if QUESTION.match(t) and (ASK_ALL or WEB_INTENT.search(t)):   # "why is the sky blue" stays a plain chat answer
-        return [("BLACK_WIDOW", "ask_web", {"question": t})]
-    if FOLLOW_UP.match(t) and _last["q"] and time.time() - _last["t"] < 600 and len(t.split()) <= 8:
         return [("BLACK_WIDOW", "ask_web", {"question": t})]
     return None
 
@@ -351,6 +533,14 @@ def install(core):
             print(f"  [fast web rules skipped: {e}]")
         return base
     core.fast_command = fast_command
+
+    speakable = getattr(core, "_speakable", None)
+    if speakable:
+        def _speakable(reply):   # Phase 76: a web answer is spoken as one short line (the old path read ~230 characters = about 15 s of talking)
+            if WEB_ANSWER.search(str(reply or "")):
+                return spoken_short(reply)
+            return speakable(reply)
+        core._speakable = _speakable
 
     try:   # the hero SAYS the first sentence at once: no extra model call to phrase it
         import avengers_voice as av
