@@ -31,3 +31,16 @@ class SpeedRules(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatQuestionsSkipTheRouter(unittest.TestCase):
+    def test_general_questions_are_chat_without_a_model(self):
+        import avengers_core as core
+        for q in ("what is the capital of Peru", "who is the president of France", "how many days are in a year"):
+            self.assertEqual(core.route(q), ("CHAT", "rule"), q)
+
+    def test_computer_and_live_questions_are_not_swallowed(self):
+        import avengers_core as core
+        for q in ("what is on my screen", "what is the weather today", "what files are in downloads",
+                  "what is my battery", "who won the match today", "what is the latest news"):
+            self.assertNotEqual(core.route_by_rules(q), "CHAT", q)

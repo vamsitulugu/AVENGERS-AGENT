@@ -1092,6 +1092,10 @@ ROUTE_RULES = [
     ("SPIDER_MAN", r"\b(clipboard|copy|speak|say aloud|read aloud|notify|notification|ram|cpu|gpu|battery|disk|system info|time|date)\b"),
     ("IRON_MAN", r"\b(code|script|python|files?|folders?|read|write|debug)\b"),
     ("HULK", r"\b(windows?|switch|start|kill|run)\b"),
+    # a plain general-knowledge question ("what is the capital of Peru") is just chat: no model call to find that out.
+    # Anything about this computer, the screen, today, the web or live facts still goes the long way.
+    ("CHAT", r"^\W*(?:please\s+)?(?:what|who|when|where|why|how)(?:'s|\s+(?:is|are|was|were|do|does|did|many|much))\b"
+             r"(?!.*\b(?:my|this|that|screen|page|tab|window|weather|news|price|today|tonight|current\w*|latest|now|score|stock|live|open|click|file|folder)\b)"),
 ]
 
 
