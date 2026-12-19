@@ -1714,7 +1714,7 @@ def fast_command(text):
         print(f"  [vision rules skipped: {_e}]")
     # Phase 64: WhatsApp groups / files / reading and email replies come FIRST, so the older desk, screen and message rules cannot grab them
     _plus = (("messaging_plus", "plus_fast"),) if os.environ.get("AVENGERS_MESSAGING_PLUS", "1") != "0" else ()
-    for _mod, _fn in _plus + (("system_hands", "system_fast"), ("desk_hands", "desk_fast"), *((("screen_act", "act_fast"),) if os.environ.get("AVENGERS_SCREEN_ACT", "1") != "0" else ()), ("screen_mind", "mind_fast"), ("screen_eyes", "screen_fast"), ("media_tools", "media_fast"), ("messaging", "message_fast")):
+    for _mod, _fn in _plus + (*((("teach", "teach_fast"),) if os.environ.get("AVENGERS_TEACH", "1") != "0" else ()), ("system_hands", "system_fast"), ("desk_hands", "desk_fast"), *((("screen_act", "act_fast"),) if os.environ.get("AVENGERS_SCREEN_ACT", "1") != "0" else ()), ("screen_mind", "mind_fast"), ("screen_eyes", "screen_fast"), ("media_tools", "media_fast"), ("messaging", "message_fast")):
         try:   # Phase 12: screen / media / WhatsApp+email phrases are understood by strict rules, never by the model
             _call = getattr(__import__(f"team.{_mod}", fromlist=[_fn]), _fn)(text)
             if _call and _call[1] in TOOLS:
@@ -2524,7 +2524,7 @@ for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", 
                     ("AVENGERS_ROUTINES", "routines"), ("AVENGERS_VOICE_EDIT", "voice_edit"),
                     ("AVENGERS_MESSAGING_PLUS", "messaging_plus"), ("AVENGERS_LOOP", "agent_loop"), ("AVENGERS_FLOW", "flow"),
                     ("AVENGERS_FAST_UI", "fast_ui"), ("AVENGERS_FAST_WEB", "fast_web"),
-                    ("AVENGERS_DEV_HERO", "dev_hero"), ("AVENGERS_MISSIONS", "missions"), ("AVENGERS_PROACTIVE", "proactive")):   # Phase 75: instant clicks (live screen map) + fast web answers
+                    ("AVENGERS_DEV_HERO", "dev_hero"), ("AVENGERS_MISSIONS", "missions"), ("AVENGERS_PROACTIVE", "proactive"), ("AVENGERS_TEACH", "teach")):   # Phase 75: instant clicks (live screen map) + fast web answers
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
