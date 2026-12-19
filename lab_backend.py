@@ -224,6 +224,13 @@ class Backend:
         threading.Thread(target=self._preload_speech, daemon=True, name="lab-speech").start()
         threading.Thread(target=self._warm_brain, daemon=True, name="lab-warm").start()
         self.ready = True
+        try:   # proactive Jarvis: yes/no suggestions. It keeps quiet while a hero works or talks, and keeps the mic open for your answer
+            from team import proactive
+            proactive.BUSY_FN = lambda: bool(self.busy or self.speaking)
+            proactive.ON_ASK = lambda _q: setattr(self, "awake_until", time.time() + 60)
+            proactive.start(core)
+        except Exception as e:
+            self.note(f"  (suggestions not started: {e})")
         print(f"AVENGERS Core v{self.version}  |  model: {self.model}  |  type /help for commands")
         print("Ask in plain words, or use the mic button. Click a hero to force that specialist.")
         self._submit_job(("panels",))

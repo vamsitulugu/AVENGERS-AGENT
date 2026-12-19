@@ -2524,7 +2524,7 @@ for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", 
                     ("AVENGERS_ROUTINES", "routines"), ("AVENGERS_VOICE_EDIT", "voice_edit"),
                     ("AVENGERS_MESSAGING_PLUS", "messaging_plus"), ("AVENGERS_LOOP", "agent_loop"), ("AVENGERS_FLOW", "flow"),
                     ("AVENGERS_FAST_UI", "fast_ui"), ("AVENGERS_FAST_WEB", "fast_web"),
-                    ("AVENGERS_DEV_HERO", "dev_hero"), ("AVENGERS_MISSIONS", "missions")):   # Phase 75: instant clicks (live screen map) + fast web answers
+                    ("AVENGERS_DEV_HERO", "dev_hero"), ("AVENGERS_MISSIONS", "missions"), ("AVENGERS_PROACTIVE", "proactive")):   # Phase 75: instant clicks (live screen map) + fast web answers
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
@@ -2700,6 +2700,12 @@ def run_request(text, chat_log, forced=None):
         try:
             from team import missions as _missions
             if _missions.handle(text, chat_log):
+                return
+        except Exception:
+            pass
+        try:   # "yes" / "no" to a suggestion Jarvis just made, "stop suggestions", "suggest something"
+            from team import proactive as _proactive
+            if _proactive.handle(text, chat_log):
                 return
         except Exception:
             pass
@@ -3241,6 +3247,11 @@ def main():
     global VOICE_ON
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    try:   # proactive Jarvis (yes/no suggestions) also works in the plain terminal
+        from team import proactive as _proactive
+        _proactive.start(sys.modules[__name__])
     except Exception:
         pass
     os.system("")  # enables colors in the console
