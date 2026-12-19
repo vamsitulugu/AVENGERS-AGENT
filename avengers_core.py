@@ -2524,7 +2524,7 @@ for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", 
                     ("AVENGERS_ROUTINES", "routines"), ("AVENGERS_VOICE_EDIT", "voice_edit"),
                     ("AVENGERS_MESSAGING_PLUS", "messaging_plus"), ("AVENGERS_LOOP", "agent_loop"), ("AVENGERS_FLOW", "flow"),
                     ("AVENGERS_FAST_UI", "fast_ui"), ("AVENGERS_FAST_WEB", "fast_web"),
-                    ("AVENGERS_DEV_HERO", "dev_hero")):   # Phase 75: instant clicks (live screen map) + fast web answers
+                    ("AVENGERS_DEV_HERO", "dev_hero"), ("AVENGERS_MISSIONS", "missions")):   # Phase 75: instant clicks (live screen map) + fast web answers
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
@@ -2696,6 +2696,13 @@ def run_request(text, chat_log, forced=None):
     _T["calls"], _T["secs"], _T["brain"] = 0, 0.0, False
     emit("request", label=None)
     from team.power_words import close_intent, wake_intent
+    if not forced:   # "Hulk organize Downloads while Black Widow researches laptops": background missions
+        try:
+            from team import missions as _missions
+            if _missions.handle(text, chat_log):
+                return
+        except Exception:
+            pass
     if close_intent(text):
         text = "close avengers"   # "hey avengers you can close now", "avengers go to sleep" ...
     elif wake_intent(text):

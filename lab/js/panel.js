@@ -38,7 +38,7 @@ export function createPanel(focus, IDS, META) {
     'Spoken replies': 'M3 9h4l6-5v16l-6-5H3zM17 8c3 2 3 6 0 8', Telugu: 'M12 2a10 10 0 100 20 10 10 0 000-20zM2 12h20M12 2c-7 7-7 13 0 20 7-7 7-13 0-20', 'Auto-run voice': 'M7 4l13 8-13 8z',
     'Emergency stop': 'M12 3l10 18H2zM12 10v5M12 18v.5', Send: 'M3 11l18-8-8 18-2-8z', Bell: 'M6 17V10a6 6 0 0112 0v7l2 1H4zM10 21h4', Info: 'M12 2a10 10 0 100 20 10 10 0 000-20zM12 11v6M12 7v.5', Emblem: 'M12 1.500l9 5.200v10.600l-9 5.200-9-5.200V6.700zM12 7a5 5 0 100 10 5 5 0 000-10zM12 1.500V7M12 17v5.500', Logo: 'M12 2l9 3v7c0 5-4 8-9 10-5-2-9-5-9-10V5zM12 7l1.500 3.500 3.500.500-2.500 2.500.500 3.500-3-1.700-3 1.700.500-3.500L7 11l3.500-.500z' };
   const icon = (n) => el('i', { innerHTML: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[n]}"/></svg>` });
-  const status = el('div', { id: 'status', textContent: 'Connecting…' }), plan = el('div', { id: 'plan' }), asks = el('div', { id: 'asks' }), log = el('div', { id: 'log' });
+  const status = el('div', { id: 'status', textContent: 'Connecting…' }), plan = el('div', { id: 'plan' }), asks = el('div', { id: 'asks' }), missionBox = el('div', { id: 'missions' }), log = el('div', { id: 'log' });
   const heroes = {}, switches = {}, tabs = {};
   const heroRow = el('div', { className: 'row' }, ...IDS.map((id) => (heroes[META[id].label] = hero(id))));
   const stop = btn('⚠ Emergency stop', () => post('stop'), 'danger');
@@ -123,7 +123,7 @@ export function createPanel(focus, IDS, META) {
   const header = el('header', {}, scene, el('img', { className: 'brand', src: 'banner.png?v=1', alt: 'Avengers Agent' }),
     el('div', { className: 'name' }),
     el('div', { className: 'card' }, el('div', { className: 'row' }, online, clock), status), gear, bell);
-  const main = el('main', {}, el('b', { textContent: 'AGENT SELECTOR' }), heroRow, asks,
+  const main = el('main', {}, el('b', { textContent: 'AGENT SELECTOR' }), heroRow, missionBox, asks,
     el('section', {}, el('div', { className: 'bar' }, title, plan), log, wave),
     el('div', { className: 'row send' }, mic, input, go));
   // Face gate: the whole panel under the banner is blurred and locked until your face is recognised; loading goes on behind it
@@ -191,6 +191,12 @@ export function createPanel(focus, IDS, META) {
     wave.classList.toggle('live', /listening|hearing|speaking/i.test(s.mic || ''));
     bell.dataset.n = s.prompts.length + (s.approvals?.pending.length || 0) || '';
     plan.textContent = s.plan;
+    const ms = s.missions || [], mkey = JSON.stringify(ms);
+    if (mkey !== missionBox.dataset.key) {   // Avengers, assemble: one line per background mission
+      missionBox.dataset.key = mkey;
+      missionBox.replaceChildren(...ms.map((m) => el('div', { className: 'mission ' + m.state, textContent: `${m.hero}: ${m.task} - ${m.state}${m.detail && m.state !== 'done' ? ' (' + m.detail + ')' : ''}` })),
+        ...ms.filter((m) => m.state === 'running' || m.state === 'waiting').length ? [btn('Cancel missions', () => post('send', { text: 'cancel missions' }), 'chip')] : []);
+    }
     for (const k in switches) switches[k].classList.toggle('on', s.toggles[k]);
     for (const k in heroes) for (const c of ['on', 'active']) heroes[k].classList.toggle(c, s.forced === k);
     const a = s.approvals || { pending: [], running: [] };

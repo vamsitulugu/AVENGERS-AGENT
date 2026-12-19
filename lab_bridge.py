@@ -43,6 +43,7 @@ class LabState:
         self.chat = []        # [{label, k: you|bot|sys, text}] shown on each character's hologram screen
         self.tasks = ""
         self.memory = ""
+        self.missions = {}     # id -> background mission info (team/missions.py)
         self.approvals = None  # {online, stopped, pending: [str], running: [str]}
         self.pending_you = ""  # what you typed; it goes to whichever hero gets picked
 
@@ -83,6 +84,21 @@ class LabState:
                                   "running": [_s(x, 160) for x in list(info.get("running") or [])[:6]]}
                 self.seq += 1
                 return
+            if kind == "mission":
+                mid = info.get("id")
+                if mid is not None:
+                    self.missions[mid] = {"id": mid, "label": _s(label, 24), "hero": _s(info.get("hero"), 24), "task": _s(info.get("task"), 80),
+                                          "state": _s(info.get("state"), 12), "detail": _s(info.get("detail"), 140)}
+                    for old in [k for k, v in self.missions.items() if v["state"] not in ("running", "waiting")][:-8]:
+                        del self.missions[old]
+                self.seq += 1
+                return
+            if info.get("mission") is not None and kind in ("thinking", "tool"):
+                # a background mission must never steal the single spotlight: only that hero's own status line changes
+                if label in self.agents and self.active != label:
+                    self.agents[label].update(status="working", detail="mission: " + (_s(info.get("name"), 40) or "thinking"))
+                    self.seq += 1
+                return
             if kind == "clear_chat":
                 self.chat = []
                 self.seq += 1
@@ -120,7 +136,7 @@ class LabState:
         with self._lock:
             return {"seq": self.seq, "active": self.active, "status": self.status, "detail": self.detail,
                     "plan": self.plan, "agents": self.agents, "log": self.log, "chat": self.chat,
-                    "tasks": self.tasks, "memory": self.memory, "approvals": self.approvals, "server_time": round(time.time(), 1)}
+                    "tasks": self.tasks, "memory": self.memory, "approvals": self.approvals, "missions": list(self.missions.values()), "server_time": round(time.time(), 1)}
 
 
 # ---- sender side (desktop window) ---------------------------------------------------------------

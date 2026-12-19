@@ -90,6 +90,7 @@ class Backend:
         self.version, self.model = "", ""
         self.titles = {}
         self.tasks, self.memory, self.plan_text = "", "", ""
+        self.missions = {}
         self.ollama = {"ok": None, "text": "checking..."}
         self.approvals = None
         self._seen = set()
@@ -296,7 +297,13 @@ class Backend:
         except Exception:
             pass
         info = info or {}
-        if kind == "plan":
+        if kind == "mission" and info.get("id") is not None:
+            with self._lock:
+                self.missions[info["id"]] = {k: info.get(k) for k in ("id", "label", "hero", "task", "state", "detail")}
+                done = [k for k, v in self.missions.items() if v["state"] not in ("running", "waiting")]
+                for k in done[:-8]:
+                    del self.missions[k]
+        elif kind == "plan":
             self._set_plan(f"Plan: {len(info.get('steps') or [])} steps")
         elif kind == "step":
             self._set_plan(f"Plan: step {info.get('index')} of {info.get('total')} - {str(info.get('task', ''))[:60]}")
@@ -1086,7 +1093,7 @@ class Backend:
             rows = [r for r in self.console if r["v"] > since]
             return {"seq": self.seq, "ui": getattr(getattr(self._m, "core", None), "UI_COMMAND", None), "epoch": self.epoch, "first": self.console[0]["id"] if self.console else self._next, "console": rows,
                     "tail": self._tail, "ready": self.ready, "init_error": self.init_error, "version": self.version, "model": self.model,
-                    "busy": self.busy, "forced": self.forced, "plan": self.plan_text, "tasks": self.tasks, "memory": self.memory,
+                    "busy": self.busy, "forced": self.forced, "plan": self.plan_text, "missions": list(self.missions.values()), "tasks": self.tasks, "memory": self.memory,
                     "ollama": self.ollama, "approvals": self.approvals, "toggles": dict(self.toggles), "mic": self.mic, "speaking": self.speaking,
                     "prompts": list(self.prompts.values()), "voice_ask": self._voice_ask(), "prefill": self.prefill, "face": self._face(), "gate": self.gate,
                     "loaded": {"agents": self.ready, "speech": bool(self._m and getattr(self._m.core, "_whisper", None))}}
