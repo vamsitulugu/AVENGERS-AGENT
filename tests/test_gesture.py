@@ -557,6 +557,42 @@ class ControlTests(unittest.TestCase):
         self.assertGreaterEqual(gc.load_cfg()["gain"], 0.5)
         gc.off()
 
+    def test_preview_while_off_starts_the_camera_and_does_not_claim_a_window(self):
+        gc, core, said = make_gc()
+        msg = gc.set_preview("")
+        self.assertEqual(len(core.asked), 1)
+        self.assertTrue(gc.engine.running and gc.engine.preview)
+        self.assertIn("opens as soon as the camera starts", msg)
+        self.assertIn("off", gc.set_preview("off"))
+        self.assertFalse(gc.engine.preview)
+        gc.off()
+
+    def test_preview_while_denied_stays_off(self):
+        gc, core, said = make_gc(yes=False)
+        self.assertIn("DENIED", gc.set_preview("on"))
+        self.assertIsNone(gc.engine)
+
+    def test_a_window_error_is_said_not_hidden(self):
+        gc, core, said = make_gc()
+        gc.on()
+        import types
+        broken = types.SimpleNamespace(imshow=lambda *a: (_ for _ in ()).throw(RuntimeError("not implemented")))
+        real = sys.modules.get("cv2")
+        class Fr:
+            shape = (480, 640, 3)
+            def copy(self): return self
+        sys.modules["cv2"] = broken
+        try:
+            gc.engine._show(Fr(), None)
+        finally:
+            if real is not None:
+                sys.modules["cv2"] = real
+            else:
+                del sys.modules["cv2"]
+        self.assertTrue(any("could not open" in s for s in said))
+        self.assertFalse(gc.engine.preview)
+        gc.off()
+
     def test_lock_command(self):
         gc, core, said = make_gc()
         gc.on()

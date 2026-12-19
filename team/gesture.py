@@ -565,9 +565,9 @@ _BONES = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9)
 class Engine:
     """cam_factory() -> object with read() and release();  det_factory() -> callable(frame, ts_ms) -> landmarks | None, with close()."""
 
-    def __init__(self, tracker, cam_factory, det_factory, preview=False, on_stop=None, clock=time.perf_counter):
+    def __init__(self, tracker, cam_factory, det_factory, preview=False, on_stop=None, clock=time.perf_counter, on_notice=None):
         self.tracker, self.cam_factory, self.det_factory = tracker, cam_factory, det_factory
-        self.preview, self.on_stop, self.clock = preview, on_stop, clock
+        self.preview, self.on_stop, self.clock, self.on_notice = preview, on_stop, clock, on_notice
         self.error = ""
         self.fps = 0.0
         self.running = False
@@ -694,8 +694,14 @@ class Engine:
                 cv2.putText(img, s, (10, 24 + 24 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
             cv2.imshow("AVENGERS HANDS", img)
             cv2.waitKey(1)
-        except Exception:
+        except Exception as e:
             self.preview = False
+            if self.on_notice:
+                try:
+                    self.on_notice(f"The hand view window could not open ({type(e).__name__}: {e}). Hand control keeps working without it. "
+                                   "If it says 'not implemented', your OpenCV has no windows: pip uninstall opencv-python-headless, then pip install opencv-python.")
+                except Exception:
+                    pass
 
 
 # ================================================================== the part the heroes talk to
@@ -775,7 +781,7 @@ class GestureControl:
         self.tracker = Tracker(act, self.load_cfg(), say=self._notice)
         cam = self._cam or (lambda: RealCamera(int(os.environ.get("AVENGERS_CAMERA", "0") or 0)))
         det = self._det or (lambda: RealDetector(ensure_model(self._dir() / "models")))
-        self.engine = Engine(self.tracker, cam, det, preview=self.preview, on_stop=self._stopped)
+        self.engine = Engine(self.tracker, cam, det, preview=self.preview, on_stop=self._stopped, on_notice=self.say)
 
     def _notice(self, text):
         try:
@@ -820,8 +826,11 @@ class GestureControl:
 
     def set_preview(self, arg):
         self.preview = (arg != "off") if arg else not self.preview
-        if self.engine:
+        running = bool(self.engine and self.engine.running)
+        if running:
             self.engine.preview = self.preview
+        if self.preview and not running:       # the window shows the camera picture, so the camera has to be on
+            return self.on() + " The hand view window opens as soon as the camera starts."
         return "Hand view window is " + ("on (it shows the skeleton and the numbers)." if self.preview else "off.")
 
     def speed(self, arg):
