@@ -2524,7 +2524,7 @@ for _flag, _mod in (("AVENGERS_SCREEN_EYES", "screen_eyes"), ("AVENGERS_MEDIA", 
                     ("AVENGERS_ROUTINES", "routines"), ("AVENGERS_VOICE_EDIT", "voice_edit"),
                     ("AVENGERS_MESSAGING_PLUS", "messaging_plus"), ("AVENGERS_LOOP", "agent_loop"), ("AVENGERS_FLOW", "flow"),
                     ("AVENGERS_FAST_UI", "fast_ui"), ("AVENGERS_FAST_WEB", "fast_web"),
-                    ("AVENGERS_DEV_HERO", "dev_hero"), ("AVENGERS_MISSIONS", "missions"), ("AVENGERS_PROACTIVE", "proactive"), ("AVENGERS_TEACH", "teach"), ("AVENGERS_INTERPRETER", "interpreter"), ("AVENGERS_LECTURE", "lecture")):   # Phase 75: instant clicks (live screen map) + fast web answers
+                    ("AVENGERS_DEV_HERO", "dev_hero"), ("AVENGERS_MISSIONS", "missions"), ("AVENGERS_PROACTIVE", "proactive"), ("AVENGERS_TEACH", "teach"), ("AVENGERS_INTERPRETER", "interpreter"), ("AVENGERS_LECTURE", "lecture"), ("AVENGERS_GESTURE", "gesture")):   # Phase 75: instant clicks (live screen map) + fast web answers
     if os.environ.get(_flag, "1") != "0":
         try:
             import importlib as _il
@@ -2718,6 +2718,12 @@ def run_request(text, chat_log, forced=None):
         try:   # "study this video <link>", "study the file X.pdf", "what should I review", "my lectures"
             from team import lecture as _lecture
             if _lecture.handle(text, chat_log):
+                return
+        except Exception:
+            pass
+        try:   # "gesture mode on / off", "gesture status", "gesture help", "lock gestures"
+            from team import gesture as _gesture
+            if _gesture.handle(text, chat_log):
                 return
         except Exception:
             pass

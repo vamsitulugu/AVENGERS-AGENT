@@ -569,6 +569,14 @@ class Backend:
                 pass
         self._set_mic("")
 
+    def _gesture_off(self):
+        """Emergency Stop also lets go of the mouse and the camera (hand control)."""
+        try:
+            from team import gesture
+            gesture.emergency_stop()
+        except Exception:
+            pass
+
     def _interpreter_changed(self, on):
         """Interpreter mode flipped: it needs the open mic (Talk mode), and a hero must not be cut off by the speaker talking on."""
         if on:
@@ -717,6 +725,7 @@ class Backend:
             return True
         if kind == "emergency":
             self.note("  Voice: EMERGENCY STOP", "bad")
+            self._gesture_off()
             self._cancel_current("emergency stop")
             if not (self.approvals and self.approvals.get("stopped")):
                 self.stop_toggle()          # engaging is allowed by voice; RESUME stays a button on purpose
@@ -1104,6 +1113,7 @@ class Backend:
         else:
             self._bg(self._m.client.stop)
             self.note("EMERGENCY STOP pressed: running commands killed, pending requests dropped, all actions refused until you press RESUME.", "bad")
+            self._gesture_off()
         return {"ok": True}
 
     def audit(self):

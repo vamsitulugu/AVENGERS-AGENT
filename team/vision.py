@@ -87,9 +87,19 @@ def ensure_models(core):
     return out
 
 
+def _gesture_pause():
+    """Hand control (if on) lets go of the camera while the face scan uses it; the returned function gives it back."""
+    try:
+        from team import gesture
+        return gesture.pause_for_camera()
+    except Exception:
+        return lambda: None
+
+
 def grab(count=1, gap=0.35):
     """Open the camera, return `count` frames, release the camera."""
     cv2 = _cv2()
+    resume = _gesture_pause()
     cap = cv2.VideoCapture(CAMERA, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(CAMERA)
     try:
         if not cap.isOpened():
@@ -108,6 +118,7 @@ def grab(count=1, gap=0.35):
         return frames
     finally:
         cap.release()
+        resume()
 
 
 _NETS = {}
@@ -130,6 +141,7 @@ def capture(core, need, seconds, phase, text, accept=lambda e: True, gap=0.0, mi
     """Live camera loop: preview each frame, collect up to `need` accepted face embeddings, then release the camera."""
     cv2 = _cv2()
     show(phase, "Starting camera", jpg="", box=None)
+    resume = _gesture_pause()
     cap = cv2.VideoCapture(CAMERA, cv2.CAP_DSHOW) if os.name == "nt" else cv2.VideoCapture(CAMERA)
     got, seen, last = [], 0, 0.0
     try:
@@ -157,6 +169,7 @@ def capture(core, need, seconds, phase, text, accept=lambda e: True, gap=0.0, mi
         return got, seen
     finally:
         cap.release()
+        resume()
 
 
 def detect(core, frame):
