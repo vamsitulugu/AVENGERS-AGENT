@@ -226,11 +226,21 @@ class Backend:
         self.ready = True
         try:   # proactive Jarvis: yes/no suggestions. It keeps quiet while a hero works or talks, and keeps the mic open for your answer
             from team import proactive
-            proactive.BUSY_FN = lambda: bool(self.busy or self.speaking)
+            from team import interpreter
+            proactive.BUSY_FN = lambda: bool(self.busy or self.speaking or interpreter.is_active())
             proactive.ON_ASK = lambda _q: setattr(self, "awake_until", time.time() + 60)
             proactive.start(core)
         except Exception as e:
             self.note(f"  (suggestions not started: {e})")
+        try:   # live interpreter: shows both languages in the chat, opens Talk mode, turns off talk-over while it is on
+            from team import interpreter
+            if interpreter.INTERP is not None:
+                interpreter.INTERP._show = self.note
+                interpreter.INTERP.echo_lines = self._echo_lines
+                interpreter.INTERP.on_change = self._interpreter_changed
+                interpreter.watch_idle()
+        except Exception as e:
+            self.note(f"  (interpreter not started: {e})")
         print(f"AVENGERS Core v{self.version}  |  model: {self.model}  |  type /help for commands")
         print("Ask in plain words, or use the mic button. Click a hero to force that specialist.")
         self._submit_job(("panels",))
@@ -559,11 +569,41 @@ class Backend:
                 pass
         self._set_mic("")
 
+    def _interpreter_changed(self, on):
+        """Interpreter mode flipped: it needs the open mic (Talk mode), and a hero must not be cut off by the speaker talking on."""
+        if on:
+            self._interp_saved = None
+            if not self.toggles["talk"]:
+                self._interp_opened_talk = True
+                self._set_talk(True)
+            else:
+                self._interp_opened_talk = False
+            if self.ears:
+                self._interp_saved = (self.ears.barge_in, self.ears.talkover)
+                self.ears.barge_in = self.ears.talkover = False
+            self.awake_until = 0
+        else:
+            if self.ears and getattr(self, "_interp_saved", None):
+                self.ears.barge_in, self.ears.talkover = self._interp_saved
+            self._interp_saved = None
+            if getattr(self, "_interp_opened_talk", False):
+                self._interp_opened_talk = False
+                threading.Thread(target=self._set_talk, args=(False,), daemon=True).start()   # may be called from the mic's own thread
+        self._bump()
+
     def _on_utterance(self, audio):
         """Runs on the ears' own thread for every finished phrase, while the heroes may still be busy."""
         self._m.voice_rules.ON_SLEEP = lambda: setattr(self, "awake_until", 0)
         self._set_mic("understanding...")
         try:
+            try:   # live interpreter: every phrase is translated, none is run as a command ("interpreter off" is the only control)
+                from team import interpreter
+                if interpreter.is_active():
+                    interpreter.on_audio(audio)
+                    return
+            except Exception as e:
+                self.note(f"  (interpreter problem: {type(e).__name__}: {e})")
+                return
             heard, shown, took = self._understand(audio)
             if self._voice_control(heard):     # stop / correction / yes-no to a permission popup: no wake word needed
                 return
@@ -703,6 +743,12 @@ class Backend:
         """The Stop button: same as saying "stop" - stop talking, stop the running job at its next step, drop what was queued."""
         if not self.ready:
             return {"ok": False, "error": "not ready"}
+        try:   # the Stop button also ends interpreter mode (the one switch that keeps the mic open)
+            from team import interpreter
+            if interpreter.is_active():
+                interpreter.INTERP.control(("off", None))
+        except Exception:
+            pass
         if not (self.busy or self.speaking):
             return {"ok": True, "idle": True}
         self.note("  Stopped.")
