@@ -177,6 +177,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._reply(403)
             return self._reply(200, json.dumps(STATE.snapshot()).encode())
         url = urllib.parse.urlsplit(self.path)
+        if url.path == "/api/hands":
+            if self.headers.get("Host") not in HOSTS:
+                return self._reply(403)
+            from team import gesture
+            jpg = gesture.view_jpeg()
+            return self._reply(200, jpg, "image/jpeg") if jpg else self._reply(204)
         if url.path == "/api/face":
             if self.headers.get("Host") not in HOSTS:
                 return self._reply(403)

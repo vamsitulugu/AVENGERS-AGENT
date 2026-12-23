@@ -562,7 +562,7 @@ class ControlTests(unittest.TestCase):
         msg = gc.set_preview("")
         self.assertEqual(len(core.asked), 1)
         self.assertTrue(gc.engine.running and gc.engine.preview)
-        self.assertIn("opens as soon as the camera starts", msg)
+        self.assertIn("appears above the hologram screen", msg)
         self.assertIn("off", gc.set_preview("off"))
         self.assertFalse(gc.engine.preview)
         gc.off()
@@ -589,7 +589,7 @@ class ControlTests(unittest.TestCase):
                 sys.modules["cv2"] = real
             else:
                 del sys.modules["cv2"]
-        self.assertTrue(any("could not open" in s for s in said))
+        self.assertTrue(any("could not be drawn" in s for s in said))
         self.assertFalse(gc.engine.preview)
         gc.off()
 

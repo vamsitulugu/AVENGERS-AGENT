@@ -16,6 +16,7 @@ import { createDirector } from './director.js';
 import { createQuality } from './quality.js?v=14';
 import { createFaceScan } from './facescan.js?v=2';
 import { createGlobeLink } from './globelink.js';
+import { createHandView } from './handview.js';
 import { createPanel } from './panel.js?v=20';
 import { AGENT_META, IDS, stationView } from './livestate.js';
 // Closing this window closes the whole app: tell the lab server we are alive, and say goodbye when the window closes
@@ -84,6 +85,7 @@ try {
   const hero = IDS.find((i) => AGENT_META[i].label === 'IRON_MAN'); view.set('st_' + hero);
   const faceScan = createFaceScan({ avatars, view });
   const globeLink = createGlobeLink({ avatars, view, renderer, live });
+  const handView = createHandView({ avatars, view });
   const clock = new THREE.Clock();
-  renderer.setAnimationLoop(() => { const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime; updateScreens(dt, t); updateRacks(dt); updateCommand(command, t); live.update(t); avatars.update(dt, t); faceScan.update(t); boards.update(dt, t); interact.update(dt); quality.frame(dt); view.update(); globeLink.update(dt, t); renderer.render(scene, view.cam); });
+  renderer.setAnimationLoop(() => { const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime; updateScreens(dt, t); updateRacks(dt); updateCommand(command, t); live.update(t); avatars.update(dt, t); faceScan.update(t); boards.update(dt, t); interact.update(dt); quality.frame(dt); view.update(); globeLink.update(dt, t); handView.update(); renderer.render(scene, view.cam); });
 } catch (e) { const el = document.getElementById('err'); el.style.display = 'flex'; el.textContent = 'AVENGERS LAB could not start: ' + e.message; console.error(e); }

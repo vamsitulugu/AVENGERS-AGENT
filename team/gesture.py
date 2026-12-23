@@ -32,7 +32,7 @@ Safety:
   - mouse, keys and media keys only: it never types text and never runs commands
 
 First use needs:   pip install mediapipe        (the hand model, about 8 MB, downloads once to the data folder)
-Tuning: the thresholds are in <data>/gesture.json. "gesture preview" opens a small window with the hand skeleton and the numbers
+Tuning: the thresholds are in <data>/gesture.json. "gesture preview" shows, above the hero's hologram screen, the hand skeleton and the numbers
   (pinch ratio, fingers) so you can see why a gesture was or was not seen. Turn the feature off with AVENGERS_GESTURE=0.
 """
 import json
@@ -575,6 +575,7 @@ class Engine:
         self._new = threading.Event()
         self._latest = None
         self._thread = None
+        self.jpeg, self._sent = None, 0.0     # newest hand view picture, kept in memory only
         self._cap = None
 
     def start(self):
@@ -661,12 +662,7 @@ class Engine:
                         getattr(obj, fn)()
                 except Exception:
                     pass
-            try:
-                import cv2
-                if self.preview:
-                    cv2.destroyWindow("AVENGERS HANDS")
-            except Exception:
-                pass
+            self.jpeg = None
             self._cap = None
             self.running = False
             if self.on_stop:
@@ -692,14 +688,17 @@ class Engine:
                      tr.last_action]
             for i, s in enumerate(lines):
                 cv2.putText(img, s, (10, 24 + 24 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-            cv2.imshow("AVENGERS HANDS", img)
-            cv2.waitKey(1)
+            now = time.monotonic()
+            if now - self._sent >= 0.066:       # about 15 pictures a second is enough for the lab screen
+                small = cv2.resize(img, (480, int(480 * h / w)))
+                ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                if ok:
+                    self.jpeg, self._sent = buf.tobytes(), now
         except Exception as e:
             self.preview = False
             if self.on_notice:
                 try:
-                    self.on_notice(f"The hand view window could not open ({type(e).__name__}: {e}). Hand control keeps working without it. "
-                                   "If it says 'not implemented', your OpenCV has no windows: pip uninstall opencv-python-headless, then pip install opencv-python.")
+                    self.on_notice(f"The hand view could not be drawn ({type(e).__name__}: {e}). Hand control keeps working without it.")
                 except Exception:
                     pass
 
@@ -830,8 +829,8 @@ class GestureControl:
         if running:
             self.engine.preview = self.preview
         if self.preview and not running:       # the window shows the camera picture, so the camera has to be on
-            return self.on() + " The hand view window opens as soon as the camera starts."
-        return "Hand view window is " + ("on (it shows the skeleton and the numbers)." if self.preview else "off.")
+            return self.on() + " The hand view appears above the hologram screen."
+        return "Hand view is " + ("on, above the hologram screen." if self.preview else "off.")
 
     def speed(self, arg):
         up = arg in ("faster", "speed up")
@@ -890,6 +889,12 @@ def handle(text, chat_log=None):
     except Exception:
         pass
     return True
+
+
+def view_jpeg():
+    """Newest hand view picture for the lab, or None when the view or the camera is off."""
+    e = GEST.engine if GEST else None
+    return e.jpeg if e and e.running and e.preview else None
 
 
 def pause_for_camera():
