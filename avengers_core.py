@@ -2907,6 +2907,14 @@ def _model_split(goal: str):
     return [goal]
 
 
+# Hero identity: questions about a character's life are answered by that character. Loaded here because it wraps run_request.
+if os.environ.get("AVENGERS_IDENTITY", "1") != "0":
+    try:
+        from team import identity
+        identity.install(sys.modules[__name__])
+    except Exception as _id_err:  # never stops the agents from starting
+        print(f"  [identity not loaded: {_id_err}]")
+
 def plan_request(goal, chat_log, forced=None):
     """Split a goal into steps and run them in order. Stops at the first failed step."""
     steps = split_plan(goal)
